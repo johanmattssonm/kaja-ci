@@ -278,7 +278,7 @@ impl ConsoleComponent {
                 <rust>
                     if show_connect_button {
                         <markup>
-                            <button class="terminal-connect-button" onclick="connectTerminal('$project')">Connect</button>
+                            <button class="terminal-connect-button" data-project="$(project)" onclick="connectTerminal(this.dataset.project)">Connect</button>
                         </markup>
                     }
                 </rust>
@@ -586,11 +586,15 @@ fn task_href(task_key: &str, project: &str) -> String {
         .split_once('-')
         .map(|(action, _)| action)
         .unwrap_or(task_key);
+    let project = url_encode(project);
 
     match action {
         "clean" => format!("/clean?project={project}"),
         "terminal" => format!("/terminal?project={project}"),
-        custom => format!("/custom?project={project}&custom_label={custom}"),
+        custom => format!(
+            "/custom?project={project}&custom_label={}",
+            url_encode(custom)
+        ),
     }
 }
 

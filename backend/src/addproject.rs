@@ -3,7 +3,7 @@ use actix_web::{HttpResponse, Responder, web};
 use kaja_html_macro::html;
 use serde::Deserialize;
 
-use crate::clone::add_existing_project;
+use crate::clone::{add_existing_project, normalize_project_path};
 
 #[derive(Debug, Deserialize)]
 pub struct AddProjectParams {
@@ -19,7 +19,7 @@ pub async fn add_project(params: web::Query<AddProjectParams>) -> impl Responder
         Ok(path) => {
             let location = format!(
                 "/settings?project={}",
-                encode_query_component(path.to_string_lossy().as_ref())
+                encode_query_component(normalize_project_path(path.as_path()).as_str())
             );
 
             HttpResponse::SeeOther()

@@ -10,7 +10,7 @@ async fn pick_project_folder(app: AppHandle) -> Option<String> {
         .file()
         .set_title("Choose a project folder")
         .blocking_pick_folder()
-        .map(|path| path.to_string())
+        .map(|path| path.to_string().replace('\\', "/"))
 }
 
 #[tauri::command]
@@ -109,7 +109,6 @@ mod tests {
         let wrapped_command = format!("Write-Output '{marker}'");
 
         let output = Command::new(resolve_windows_powershell_exe())
-            .arg("-NoLogo")
             .arg("-NoProfile")
             .arg("-ExecutionPolicy")
             .arg("Bypass")

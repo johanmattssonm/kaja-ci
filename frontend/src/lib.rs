@@ -39,6 +39,8 @@ fn browse_project_folder() {
 }
 
 fn set_project_folder_path(path: &str) {
+    let path = path.replace('\\', "/");
+
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -55,7 +57,7 @@ fn set_project_folder_path(path: &str) {
         return;
     };
 
-    input.set_value(path);
+    input.set_value(path.as_str());
 
     if let Ok(event) = web_sys::Event::new("input") {
         let _ = input.dispatch_event(&event);

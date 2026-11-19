@@ -1,7 +1,6 @@
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
-
-use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 pub struct AppSettings {
@@ -10,7 +9,10 @@ pub struct AppSettings {
 }
 
 pub fn kaja_ci_base_dir() -> Result<PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "HOME is not set".to_string())?;
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .expect("Could not determine home directory");
+
     Ok(PathBuf::from(home).join(".kaja-ci"))
 }
 

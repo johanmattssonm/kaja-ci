@@ -259,13 +259,15 @@ impl ProjectStatusComponent {
             },
         );
 
+        let encoded_project = js_sys::encode_uri_component(project.as_str()).to_string();
+
         let content = html! {{
             <div class="project-status-card">
                 <p class="project-status-title">$project</p>
                 <p class="project-status-branch">Branch: <code>$branch</code></p>
                 <build-status project="$project"></build-status>
                 <div class="project-actions">
-                <button class="project-action-button" onclick="runAll('$project')">Run</button>
+                <button class="project-action-button" data-project="$project" onclick="runAll(this.dataset.project)">Run</button>
 
                 <rust>
                     for task in ordered_tasks.iter() {
@@ -276,20 +278,21 @@ impl ProjectStatusComponent {
                         match task_key.as_str() {
                             "clean" => {
                                 <markup>
-                                    <button class="project-action-button" onclick="goTo('/clean?project=$project')">Clean</button>
+                                    <button class="project-action-button" onclick="goTo('/clean?project=$(encoded_project)')">Clean</button>
                                 </markup>
                             }
                             "terminal" => {
                                 <markup>
-                                    <button class="project-action-button" onclick="goTo('/terminal?project=$project')">Terminal</button>
+                                    <button class="project-action-button" onclick="goTo('/terminal?project=$(encoded_project)')">Terminal</button>
                                 </markup>
                             }
                             _ => {
                                 let custom_label = task_label.trim();
+                                let encoded_task_action = js_sys::encode_uri_component(task_action).to_string();
 
                                 if !custom_label.is_empty() {
                                     <markup>
-                                        <button class="project-action-button" onclick="goTo('/custom?project=$(project)&custom_label=$(task_action)')">$custom_label</button>
+                                        <button class="project-action-button" onclick="goTo('/custom?project=$(encoded_project)&custom_label=$(encoded_task_action)')">$custom_label</button>
                                     </markup>
                                 }
                             }
@@ -297,8 +300,8 @@ impl ProjectStatusComponent {
                     }
                 </rust>
 
-                    <button class="project-action-button" onclick="goTo('/settings?project=$project')">Settings</button>
-                    <button class="project-action-button" onclick="goTo('/history?project=$project')">History</button>
+                    <button class="project-action-button" onclick="goTo('/settings?project=$(encoded_project)')">Settings</button>
+                    <button class="project-action-button" onclick="goTo('/history?project=$(encoded_project)')">History</button>
                 </div>
             </div>
         }};
@@ -326,7 +329,10 @@ struct RunAllResponse {
 
 #[callback("runAll")]
 async fn run_all(project: String) {
-    let endpoint = format!("/run-default?project={}", project);
+    let endpoint = format!(
+        "/run-default?project={}",
+        js_sys::encode_uri_component(project.as_str())
+    );
 
     let response = match auth::get(endpoint.as_str()).await {
         Ok(response) => response,

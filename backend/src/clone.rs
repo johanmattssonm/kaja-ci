@@ -58,7 +58,7 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
 
 pub fn ensure_project_in_settings(project_path: &Path) -> Result<(), String> {
     let mut settings = load_settings()?;
-    let project = project_path.to_string_lossy().to_string();
+    let project = normalize_project_path(project_path);
 
     if !settings
         .projects
@@ -96,6 +96,10 @@ pub fn add_existing_project(project_path: &str) -> Result<PathBuf, String> {
     ensure_project_ci_defaults(canonical.as_path())?;
 
     Ok(canonical)
+}
+
+pub fn normalize_project_path(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
 }
 
 fn default_terminal_command() -> String {
