@@ -3,6 +3,7 @@ use crate::runner::TERMINAL_PTY_ROWS;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
     io::{Read, Write},
+    path::PathBuf,
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
     time::Duration,
@@ -89,6 +90,7 @@ pub fn run_in_powershell(
 
     let mut cmd = CommandBuilder::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
     cmd.args(["-NoLogo", "-NoProfile"]);
+    cmd.cwd(resolve_powershell_cwd());
 
     println!("Starting powershell.");
     let mut child = pair.slave.spawn_command(cmd)?;
@@ -222,6 +224,31 @@ pub fn run_in_powershell(
     Ok(())
 }
 
+fn resolve_powershell_cwd() -> PathBuf {
+    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(r"C:\"));
+
+    let src_tauri_in_current = current.join("src-tauri");
+    if src_tauri_in_current.is_dir() {
+        return src_tauri_in_current;
+    }
+
+    if current
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("backend"))
+    {
+        let sibling = current
+            .parent()
+            .map(|p| p.join("src-tauri"))
+            .unwrap_or_else(|| current.clone());
+        if sibling.is_dir() {
+            return sibling;
+        }
+    }
+
+    current
+}
+
 fn bytes_to_hex(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -242,8 +269,7 @@ fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {
         match input[i] {
             b'\r' => {
                 out.push(b'\r');
-                out.push(b'\n');
-                // Collapse CRLF into a single CRLF to avoid duplicate Enter.
+                // Collapse CRLF into a single CR so Enter is submitted once.
                 if i + 1 < input.len() && input[i + 1] == b'\n' {
                     i += 2;
                 } else {
@@ -251,8 +277,8 @@ fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {
                 }
             }
             b'\n' => {
+                // Map bare LF to CR for PowerShell/PSReadLine compatibility.
                 out.push(b'\r');
-                out.push(b'\n');
                 i += 1;
             }
             b => {
@@ -475,21 +501,21 @@ mod tests {
     }
 
     #[test]
-    fn maps_cr_to_crlf() {
+    fn keeps_cr_as_cr() {
         let out = normalize_line_endings_for_pty(b"\r");
-        assert_eq!(out, b"\r\n");
+        assert_eq!(out, b"\r");
     }
 
     #[test]
-    fn maps_lf_to_crlf() {
+    fn maps_lf_to_cr() {
         let out = normalize_line_endings_for_pty(b"\n");
-        assert_eq!(out, b"\r\n");
+        assert_eq!(out, b"\r");
     }
 
     #[test]
-    fn collapses_crlf_to_single_crlf() {
+    fn collapses_crlf_to_single_cr() {
         let out = normalize_line_endings_for_pty(b"\r\n");
-        assert_eq!(out, b"\r\n");
+        assert_eq!(out, b"\r");
     }
 
     #[test]
