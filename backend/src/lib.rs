@@ -16,6 +16,7 @@ mod custom;
 mod index;
 mod logs;
 
+mod powershellrunner;
 mod run;
 mod runner;
 mod settings;

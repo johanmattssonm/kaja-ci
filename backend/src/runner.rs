@@ -1,3 +1,4 @@
+use crate::powershellrunner::*;
 use actix_web::{Error, HttpRequest, web};
 use actix_ws::{Message, Session, handle};
 use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
@@ -7,17 +8,14 @@ use std::env;
 use std::fmt::{Display, Formatter, Write as _};
 use std::io::{Read, Write};
 use std::path::PathBuf;
-use std::process::Command;
-use std::process::Stdio;
 use std::sync::{
-    Arc, Mutex as StdMutex, RwLock as StdRwLock,
+    Arc, RwLock as StdRwLock,
     atomic::{AtomicU64, Ordering},
+    mpsc as std_mpsc,
 };
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-#[cfg(target_os = "windows")]
-use std::os::windows::io::{AsRawHandle, RawHandle};
 use tokio::sync::{Mutex, broadcast, mpsc};
 
 const TASK_IDLE_TIMEOUT_SECONDS: u64 = 60 * 60;
@@ -74,6 +72,7 @@ impl Display for RunTaskError {
 pub struct BuildInputState {
     task_key: Option<String>,
     pending: VecDeque<String>,
+    direct_stdin_tx: Option<mpsc::Sender<String>>,
 }
 
 struct OutputPacket {
@@ -1253,33 +1252,47 @@ async fn process_std_in(action: Action, stdin_state: Arc<Mutex<BuildInputState>>
         return;
     };
 
-    let task_key = {
-        let mut state = stdin_state.lock().await;
+    let (task_key, direct_stdin_tx) = {
+        let state = stdin_state.lock().await;
+        (state.task_key.clone(), state.direct_stdin_tx.clone())
+    };
 
-        let Some(task_key) = state.task_key.clone() else {
+    let Some(task_key) = task_key else {
+        if let Some(tx) = direct_stdin_tx {
+            if tx.try_send(input_line).is_err() {
+                eprintln!("Direct STDIN send failed.");
+            }
+            return;
+        }
+
+        let mut state = stdin_state.lock().await;
+        state.pending.push_back(input_line);
+        return;
+    };
+
+    if let Some(tx) = task_stdin_sender(task_key.as_str()).await {
+        if tx.try_send(input_line.clone()).is_err() {
+            eprintln!("STDIN send failed, buffering input.");
+            let mut state = stdin_state.lock().await;
             state.pending.push_back(input_line);
             return;
-        };
+        }
 
-        task_key
-    };
-
-    let Some(tx) = task_stdin_sender(task_key.as_str()).await else {
-        let mut state = stdin_state.lock().await;
-        state.pending.push_back(input_line);
-        return;
-    };
-
-    if tx.try_send(input_line.clone()).is_err() {
-        eprintln!("STDIN send failed, buffering input.");
-        let mut state = stdin_state.lock().await;
-        state.pending.push_back(input_line);
+        if let Some(last_activity) = task_last_activity(task_key.as_str()).await {
+            mark_activity(&last_activity);
+        }
         return;
     }
 
-    if let Some(last_activity) = task_last_activity(task_key.as_str()).await {
-        mark_activity(&last_activity);
+    if let Some(tx) = direct_stdin_tx {
+        if tx.try_send(input_line).is_err() {
+            eprintln!("Direct STDIN send failed.");
+        }
+        return;
     }
+
+    let mut state = stdin_state.lock().await;
+    state.pending.push_back(input_line);
 }
 
 fn resolve_builtin_action_name(action_name: &str) -> Option<String> {
@@ -1521,13 +1534,11 @@ fn wrap_powershell_command_with_color(command: &str) -> String {
 }
 
 #[cfg(target_os = "windows")]
-fn apply_terminal_env_to_std_process(command: &mut Command, rows: u16, cols: u16) {
-    command.env("TERM", "xterm-256color");
-    command.env("COLORTERM", "truecolor");
-    command.env("CLICOLOR", "1");
-    command.env("CLICOLOR_FORCE", "1");
-    command.env("LINES", rows.to_string());
-    command.env("COLUMNS", cols.to_string());
+fn is_windows_shell_command(command: &str) -> bool {
+    matches!(
+        command.trim().to_ascii_lowercase().as_str(),
+        "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
+    )
 }
 
 fn runner_shell_label() -> String {
@@ -1579,19 +1590,71 @@ fn normalize_windows_stdin(input: &str) -> String {
     let mut prev_was_cr = false;
 
     for ch in input.chars() {
-        if ch == '\n' && !prev_was_cr {
-            out.push('\r');
-            out.push('\n');
-            prev_was_cr = false;
-            continue;
+        match ch {
+            // In Windows console apps (including PowerShell), backspace is
+            // typically consumed as BS (0x08). Browser key handling often
+            // emits DEL (0x7F), so normalize here for PTY stdin.
+            '\u{007f}' => {
+                out.push('\u{0008}');
+                prev_was_cr = false;
+            }
+            '\n' if !prev_was_cr => {
+                out.push('\r');
+                out.push('\n');
+                prev_was_cr = false;
+            }
+            _ => {
+                out.push(ch);
+                prev_was_cr = ch == '\r';
+            }
         }
-
-        out.push(ch);
-        prev_was_cr = ch == '\r';
     }
 
     out
 }
+
+#[cfg(target_os = "windows")]
+fn windows_ascii_label(byte: u8) -> String {
+    match byte {
+        b'\r' => "CR".to_string(),
+        b'\n' => "LF".to_string(),
+        b'\t' => "TAB".to_string(),
+        0x08 => "BS".to_string(),
+        0x1B => "ESC".to_string(),
+        0x20..=0x7E => (byte as char).to_string(),
+        _ => ".".to_string(),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn debug_log_windows_stdin_bytes(input: &str) {
+    let bytes = input.as_bytes();
+
+    if bytes.is_empty() {
+        println!("powershell stdin: <empty>");
+        return;
+    }
+
+    let mut rendered = String::new();
+
+    for (idx, byte) in bytes.iter().enumerate() {
+        if idx > 0 {
+            rendered.push_str(" ");
+        }
+
+        let _ = write!(
+            &mut rendered,
+            "{}(0x{:02X})",
+            windows_ascii_label(*byte),
+            byte
+        );
+    }
+
+    println!("powershell stdin bytes: {rendered}");
+}
+
+#[cfg(not(target_os = "windows"))]
+fn debug_log_windows_stdin_bytes(_input: &str) {}
 
 #[cfg(not(target_os = "windows"))]
 fn normalize_windows_stdin(input: &str) -> String {
@@ -1605,26 +1668,6 @@ fn parse_command(
 ) -> Result<CommandBuilder, String> {
     let command = command.ok_or_else(|| "No command".to_string())?;
 
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        if interactive_terminal {
-            let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
-            cmd.arg("-NoLogo");
-            cmd
-        } else {
-            let wrapped_command = wrap_powershell_command_with_color(command.as_str());
-
-            let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
-            cmd.arg("-NoProfile");
-            cmd.arg("-ExecutionPolicy");
-            cmd.arg("Bypass");
-            cmd.arg("-Command");
-            cmd.arg(wrapped_command);
-            cmd
-        }
-    };
-
-    #[cfg(not(target_os = "windows"))]
     let mut cmd = {
         let mut cmd = CommandBuilder::new("sh");
         cmd.arg("-lc");
@@ -1635,92 +1678,6 @@ fn parse_command(
     cmd.cwd(folder);
     apply_terminal_env(&mut cmd, TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS);
     Ok(cmd)
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Debug, Clone)]
-struct StdProcessChildKiller {
-    inner: Arc<StdMutex<std::process::Child>>,
-}
-
-#[cfg(target_os = "windows")]
-impl portable_pty::ChildKiller for StdProcessChildKiller {
-    fn kill(&mut self) -> std::io::Result<()> {
-        let mut child = self
-            .inner
-            .lock()
-            .map_err(|_| std::io::Error::other("process lock poisoned"))?;
-        child.kill()
-    }
-
-    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
-        Box::new(Self {
-            inner: Arc::clone(&self.inner),
-        })
-    }
-}
-
-#[cfg(target_os = "windows")]
-#[derive(Debug)]
-struct StdProcessChild {
-    inner: Arc<StdMutex<std::process::Child>>,
-    process_id: u32,
-}
-
-#[cfg(target_os = "windows")]
-impl StdProcessChild {
-    fn new(child: std::process::Child) -> Self {
-        let process_id = child.id();
-        Self {
-            inner: Arc::new(StdMutex::new(child)),
-            process_id,
-        }
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl portable_pty::ChildKiller for StdProcessChild {
-    fn kill(&mut self) -> std::io::Result<()> {
-        let mut child = self
-            .inner
-            .lock()
-            .map_err(|_| std::io::Error::other("process lock poisoned"))?;
-        child.kill()
-    }
-
-    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
-        Box::new(StdProcessChildKiller {
-            inner: Arc::clone(&self.inner),
-        })
-    }
-}
-
-#[cfg(target_os = "windows")]
-impl Child for StdProcessChild {
-    fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
-        let mut child = self
-            .inner
-            .lock()
-            .map_err(|_| std::io::Error::other("process lock poisoned"))?;
-        child.try_wait().map(|status| status.map(Into::into))
-    }
-
-    fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
-        let mut child = self
-            .inner
-            .lock()
-            .map_err(|_| std::io::Error::other("process lock poisoned"))?;
-        child.wait().map(Into::into)
-    }
-
-    fn process_id(&self) -> Option<u32> {
-        Some(self.process_id)
-    }
-
-    fn as_raw_handle(&self) -> Option<RawHandle> {
-        let child = self.inner.lock().ok()?;
-        Some(AsRawHandle::as_raw_handle(&*child))
-    }
 }
 
 async fn register_process(
@@ -1898,281 +1855,8 @@ async fn start_detached_action(
     };
 
     #[cfg(target_os = "windows")]
-    {
-        let Some(command) = resolve_action_command(&action) else {
-            return Err(RunTaskError::NoCommandConfigured(action_name.clone()));
-        };
-
-        let mut process = Command::new(resolve_windows_powershell_exe());
-
-        if is_terminal_action(action_name.as_str()) {
-            process.arg("-NoLogo");
-        } else {
-            let wrapped_command = wrap_powershell_command_with_color(command.as_str());
-            process
-                .arg("-NoProfile")
-                .arg("-ExecutionPolicy")
-                .arg("Bypass")
-                .arg("-Command")
-                .arg(wrapped_command);
-        }
-
-        apply_terminal_env_to_std_process(&mut process, TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS);
-
-        let mut child = match process
-            .current_dir(project_folder.as_str())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(err) => {
-                let message = format!("Failed to start command\n{err}\n");
-                persist_detached_start_failure(
-                    requested_task_key.as_str(),
-                    action_name.as_str(),
-                    project_folder.as_str(),
-                    raw_history_file_name.clone(),
-                    message.as_str(),
-                )
-                .await;
-                return Err(RunTaskError::Internal(
-                    "Failed to start command".to_string(),
-                ));
-            }
-        };
-
-        let mut stdin = child.stdin.take();
-        let mut stdout = child.stdout.take();
-        let mut stderr = child.stderr.take();
-
-        let (input_tx, mut input_rx) = mpsc::channel::<String>(100);
-        let (stdout_tx, _) = broadcast::channel::<String>(200);
-        let child: Arc<StdRwLock<Box<dyn Child + Send + Sync>>> = Arc::new(StdRwLock::new(
-            Box::new(StdProcessChild::new(child)) as Box<dyn Child + Send + Sync>,
-        ));
-        let last_activity = Arc::new(AtomicU64::new(now_unix_seconds()));
-
-        let task_key = {
-            let mut app = APP_DATA.write().await;
-
-            match app.start_task(
-                Some(action_name.clone()),
-                Some(project_folder.clone()),
-                Some(requested_task_key.clone()),
-                raw_history_file_name.clone(),
-                child.clone(),
-                input_tx,
-                stdout_tx.clone(),
-                last_activity.clone(),
-            ) {
-                Ok(task_key) => task_key,
-                Err(err) => {
-                    if let Ok(mut process) = child.write() {
-                        let _ = process.kill();
-                    }
-
-                    let message = format!("{err}\n");
-                    persist_detached_start_failure(
-                        requested_task_key.as_str(),
-                        action_name.as_str(),
-                        project_folder.as_str(),
-                        raw_history_file_name.clone(),
-                        message.as_str(),
-                    )
-                    .await;
-
-                    return Err(RunTaskError::Internal(err));
-                }
-            }
-        };
-
-        broadcast_task_status(&stdout_tx, "RUNNING");
-        broadcast_task_stdout(
-            task_key.as_str(),
-            &stdout_tx,
-            format!("Starting '{}' task...\n", action_name),
-        );
-        broadcast_task_stdout(
-            task_key.as_str(),
-            &stdout_tx,
-            format!("[runner] shell: {}\n", runner_shell_label()),
-        );
-
-        spawn_idle_timeout_watchdog(
-            task_key.clone(),
-            child.clone(),
-            stdout_tx.clone(),
-            last_activity.clone(),
-        );
-
-        let last_activity_writer = last_activity.clone();
-        std::thread::spawn(move || {
-            while let Some(data) = input_rx.blocking_recv() {
-                let Some(stdin_handle) = stdin.as_mut() else {
-                    break;
-                };
-
-                let data = normalize_windows_stdin(data.as_str());
-
-                if stdin_handle.write_all(data.as_bytes()).is_err() {
-                    break;
-                }
-
-                if stdin_handle.flush().is_err() {
-                    break;
-                }
-
-                mark_activity(&last_activity_writer);
-            }
-        });
-
-        let task_key_stdout = task_key.clone();
-        let stdout_tx_reader = stdout_tx.clone();
-        std::thread::spawn(move || {
-            if let Some(mut reader) = stdout.take() {
-                let mut buf = [0_u8; 4096];
-                let mut utf8_pending = Vec::new();
-
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            utf8_pending.extend_from_slice(&buf[..n]);
-                            let chunk = decode_utf8_chunk(&mut utf8_pending);
-
-                            if chunk.is_empty() {
-                                continue;
-                            }
-
-                            debug_log_shell_output(chunk.as_str());
-                            broadcast_task_stdout(
-                                task_key_stdout.as_str(),
-                                &stdout_tx_reader,
-                                chunk,
-                            );
-                        }
-                        Err(err) => {
-                            broadcast_task_stdout(
-                                task_key_stdout.as_str(),
-                                &stdout_tx_reader,
-                                format!("stdout read error: {err}\n"),
-                            );
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-
-        let task_key_stderr = task_key.clone();
-        let stdout_tx_stderr = stdout_tx.clone();
-        std::thread::spawn(move || {
-            if let Some(mut reader) = stderr.take() {
-                let mut buf = [0_u8; 4096];
-                let mut utf8_pending = Vec::new();
-
-                loop {
-                    match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(n) => {
-                            utf8_pending.extend_from_slice(&buf[..n]);
-                            let chunk = decode_utf8_chunk(&mut utf8_pending);
-
-                            if chunk.is_empty() {
-                                continue;
-                            }
-
-                            broadcast_task_stdout(
-                                task_key_stderr.as_str(),
-                                &stdout_tx_stderr,
-                                chunk,
-                            );
-                        }
-                        Err(err) => {
-                            broadcast_task_stdout(
-                                task_key_stderr.as_str(),
-                                &stdout_tx_stderr,
-                                format!("stderr read error: {err}\n"),
-                            );
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-
-        let task_key_exit = task_key.clone();
-        let stdout_tx_exit = stdout_tx.clone();
-        let child_exit = child.clone();
-        let action_name_exit = action_name.clone();
-        let project_folder_exit = project_folder.clone();
-        let command_exit = action.command.clone();
-
-        std::thread::spawn(move || {
-            let status = wait_for_exit(child_exit);
-
-            let ok = if let Ok(status) = status {
-                let exit_code = status.exit_code();
-                let out = format!("Task finished, exit code: {:?}\n", exit_code);
-                broadcast_task_stdout(task_key_exit.as_str(), &stdout_tx_exit, out);
-
-                if exit_code == 0 {
-                    if action_name_exit == "clone"
-                        && let Some(clone_command) = command_exit.as_deref()
-                    {
-                        let project_folder_path = PathBuf::from(project_folder_exit.as_str());
-                        match clone_target_dir_from_command(
-                            clone_command,
-                            project_folder_path.as_path(),
-                        ) {
-                            Ok(target_dir) => {
-                                if let Err(err) = ensure_project_in_settings(target_dir.as_path()) {
-                                    broadcast_task_stdout(
-                                        task_key_exit.as_str(),
-                                        &stdout_tx_exit,
-                                        format!("Failed to save project in settings: {err}\n"),
-                                    );
-                                }
-
-                                if let Err(err) = ensure_project_ci_defaults(target_dir.as_path()) {
-                                    broadcast_task_stdout(
-                                        task_key_exit.as_str(),
-                                        &stdout_tx_exit,
-                                        format!("Failed to write default ci settings: {err}\n"),
-                                    );
-                                }
-                            }
-                            Err(err) => {
-                                broadcast_task_stdout(
-                                    task_key_exit.as_str(),
-                                    &stdout_tx_exit,
-                                    format!("Failed to resolve clone target directory: {err}\n"),
-                                );
-                            }
-                        }
-                    }
-
-                    broadcast_task_status(&stdout_tx_exit, "SUCCESS");
-                    true
-                } else {
-                    broadcast_task_status(&stdout_tx_exit, "FAILED");
-                    false
-                }
-            } else {
-                let out = "Task failed while waiting for exit.".to_string();
-                broadcast_task_stdout(task_key_exit.as_str(), &stdout_tx_exit, out);
-                broadcast_task_status(&stdout_tx_exit, "FAILED");
-                false
-            };
-
-            let mut app = APP_DATA.blocking_write();
-            let _ = app.drop_task_by_key_with_status(task_key_exit.as_str(), Some(ok));
-        });
-
-        return Ok(task_key);
-    }
+    main_powershell();
+    return Ok("powershell running".to_string());
 
     #[cfg(not(target_os = "windows"))]
     {
@@ -2626,33 +2310,19 @@ async fn start_build(
     )
     .await;
 
-    let pty_system = native_pty_system();
+    if let Some(configured_command) = resolve_action_command(&action) {
+        send_stdout_for_task(
+            session,
+            task_key.as_str(),
+            format!("[runner] command: {}\n", configured_command).as_str(),
+        )
+        .await;
+    }
 
     let rows = TERMINAL_PTY_ROWS;
     let cols = TERMINAL_PTY_COLS;
 
-    let pty_pair = match pty_system.openpty(PtySize {
-        rows,
-        cols,
-        pixel_width: 0,
-        pixel_height: 0,
-    }) {
-        Ok(pair) => pair,
-        Err(err) => {
-            send_status(session, "FAILED").await;
-            send_stdout_for_task(
-                session,
-                task_key.as_str(),
-                format!("failed to allocate PTY: {err}\n").as_str(),
-            )
-            .await;
-            return;
-        }
-    };
-
-    let cmd = command_to_executable(&action);
-
-    if cmd.is_none() {
+    let Some(configured_command) = resolve_action_command(&action) else {
         send_status(session, "FAILED").await;
         send_stdout_for_task(
             session,
@@ -2661,58 +2331,164 @@ async fn start_build(
         )
         .await;
         return;
-    }
-
-    let cmd = cmd.unwrap();
-
-    let child = match pty_pair.slave.spawn_command(cmd) {
-        Ok(child) => child,
-        Err(err) => {
-            eprintln!("Failed to start command\n{err}\n");
-            send_status(session, "FAILED").await;
-            send_stdout_for_task(
-                session,
-                task_key.as_str(),
-                format!("Failed to start command\n{err}\n").as_str(),
-            )
-            .await;
-            return;
-        }
     };
+
+    #[cfg(target_os = "windows")]
+    if is_windows_shell_command(configured_command.as_str()) {
+        let (input_tx, mut input_rx) = mpsc::channel::<String>(100);
+        let (output_tx, mut output_rx) = mpsc::channel::<Vec<u8>>(100);
+
+        {
+            let mut state = stdin_state.lock().await;
+            state.direct_stdin_tx = Some(input_tx.clone());
+        }
+
+        flush_pending_stdin(task_key.as_str(), stdin_state.clone()).await;
+
+        let (ps_input_tx, ps_input_rx) = std_mpsc::channel::<Vec<u8>>();
+        let (ps_output_tx, ps_output_rx) = std_mpsc::channel::<Vec<u8>>();
+
+        std::thread::spawn(move || {
+            while let Some(data) = input_rx.blocking_recv() {
+                let mapped = normalize_windows_stdin(data.as_str());
+                debug_log_windows_stdin_bytes(mapped.as_str());
+
+                if ps_input_tx.send(mapped.into_bytes()).is_err() {
+                    break;
+                }
+            }
+        });
+
+        std::thread::spawn(move || {
+            while let Ok(bytes) = ps_output_rx.recv() {
+                if output_tx.blocking_send(bytes).is_err() {
+                    break;
+                }
+            }
+        });
+
+        std::thread::spawn(move || {
+            if let Err(err) = run_in_powershell(ps_input_rx, ps_output_tx) {
+                eprintln!("run_in_powershell failed: {err}");
+            }
+        });
+
+        let mut state = TerminalScreen::new(rows as usize, cols as usize);
+        let mut utf8_pending = Vec::new();
+
+        while let Some(bytes) = output_rx.recv().await {
+            utf8_pending.extend_from_slice(&bytes);
+            let chunk = decode_utf8_chunk(&mut utf8_pending);
+
+            if chunk.is_empty() {
+                continue;
+            }
+
+            append_task_history(task_key.as_str(), chunk.as_str()).await;
+            state.feed(chunk.as_str());
+
+            if let Some(payload) = build_terminal_action_payload(&state, chunk.as_str(), false) {
+                let _ = session.text(payload).await;
+            }
+        }
+
+        send_status(session, "SUCCESS").await;
+
+        let mut state = stdin_state.lock().await;
+        if state.task_key.as_deref() == Some(task_key.as_str()) {
+            state.task_key = None;
+            state.pending.clear();
+        }
+        state.direct_stdin_tx = None;
+
+        return;
+    }
 
     let (input_tx, mut input_rx) = mpsc::channel::<String>(100);
     let (stdout_tx, _) = broadcast::channel::<String>(200);
 
+    let (child, reader, mut writer) = {
+        let pty_system = native_pty_system();
+
+        let pty_pair = match pty_system.openpty(PtySize {
+            rows,
+            cols,
+            pixel_width: 0,
+            pixel_height: 0,
+        }) {
+            Ok(pair) => pair,
+            Err(err) => {
+                send_status(session, "FAILED").await;
+                send_stdout_for_task(
+                    session,
+                    task_key.as_str(),
+                    format!("failed to allocate PTY: {err}\n").as_str(),
+                )
+                .await;
+                return;
+            }
+        };
+
+        let Some(cmd) = command_to_executable(&action) else {
+            send_status(session, "FAILED").await;
+            send_stdout_for_task(
+                session,
+                task_key.as_str(),
+                format!("No command configured for action '{}'.\n", action.action).as_str(),
+            )
+            .await;
+            return;
+        };
+
+        let child = match pty_pair.slave.spawn_command(cmd) {
+            Ok(child) => child,
+            Err(err) => {
+                eprintln!("Failed to start command\n{err}\n");
+                send_status(session, "FAILED").await;
+                send_stdout_for_task(
+                    session,
+                    task_key.as_str(),
+                    format!("Failed to start command\n{err}\n").as_str(),
+                )
+                .await;
+                return;
+            }
+        };
+
+        let reader = match pty_pair.master.try_clone_reader() {
+            Ok(reader) => reader,
+            Err(err) => {
+                send_status(session, "FAILED").await;
+                send_stdout_for_task(
+                    session,
+                    task_key.as_str(),
+                    format!("failed to open PTY reader: {err}").as_str(),
+                )
+                .await;
+                return;
+            }
+        };
+
+        let writer = match pty_pair.master.take_writer() {
+            Ok(writer) => writer,
+            Err(err) => {
+                send_status(session, "FAILED").await;
+                send_stdout_for_task(
+                    session,
+                    task_key.as_str(),
+                    format!("failed to open PTY writer: {err}").as_str(),
+                )
+                .await;
+                return;
+            }
+        };
+
+        drop(pty_pair.slave);
+        (child, reader, writer)
+    };
+
     let child = Arc::new(StdRwLock::new(child));
     let last_activity = Arc::new(AtomicU64::new(now_unix_seconds()));
-
-    let reader = match pty_pair.master.try_clone_reader() {
-        Ok(reader) => reader,
-        Err(err) => {
-            send_status(session, "FAILED").await;
-            send_stdout_for_task(
-                session,
-                task_key.as_str(),
-                format!("failed to open PTY reader: {err}").as_str(),
-            )
-            .await;
-            return;
-        }
-    };
-
-    let mut writer = match pty_pair.master.take_writer() {
-        Ok(writer) => writer,
-        Err(err) => {
-            send_status(session, "FAILED").await;
-            send_stdout_for_task(
-                session,
-                task_key.as_str(),
-                format!("failed to open PTY writer: {err}").as_str(),
-            )
-            .await;
-            return;
-        }
-    };
 
     register_process(
         &action,
@@ -2731,7 +2507,6 @@ async fn start_build(
     );
 
     flush_pending_stdin(task_key.as_str(), stdin_state.clone()).await;
-    drop(pty_pair.slave);
 
     let (sender, mut receiver) = mpsc::channel::<OutputPacket>(100);
     let tx = sender.clone();
@@ -2826,6 +2601,7 @@ async fn start_build(
     std::thread::spawn(move || {
         while let Some(data) = input_rx.blocking_recv() {
             let data = normalize_windows_stdin(data.as_str());
+            debug_log_windows_stdin_bytes(data.as_str());
 
             if writer.write_all(data.as_bytes()).is_err() {
                 break;
@@ -2877,4 +2653,5 @@ async fn start_build(
         state.task_key = None;
         state.pending.clear();
     }
+    state.direct_stdin_tx = None;
 }
