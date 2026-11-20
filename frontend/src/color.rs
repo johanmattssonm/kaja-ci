@@ -145,6 +145,7 @@ fn ansi_to_html_streaming(input: &str, state: &mut AnsiRenderState) {
                     b'K' => apply_erase_in_line(params, state),
                     b'D' => apply_cursor_left(params, state),
                     b'C' => apply_cursor_right(params, state),
+                    b'G' => apply_cursor_horizontal_absolute(params, state),
                     b'@' => apply_insert_chars(params, state),
                     b'P' => apply_delete_chars(params, state),
                     b'h' => apply_mode_set(params, state, true),
@@ -800,6 +801,18 @@ fn apply_cursor_right(params: &str, state: &mut AnsiRenderState) {
     state.cursor_col = (state.cursor_col + n).min(state.current_line_cells.len());
 }
 
+fn apply_cursor_horizontal_absolute(params: &str, state: &mut AnsiRenderState) {
+    // CHA (Cursor Horizontal Absolute): ESC [ <n> G sets cursor to 1-based column n.
+    let col_1_based = if params.is_empty() {
+        1
+    } else {
+        params.parse::<usize>().ok().filter(|n| *n > 0).unwrap_or(1)
+    };
+
+    let col = col_1_based.saturating_sub(1);
+    state.cursor_col = col.min(state.current_line_cells.len());
+}
+
 fn apply_insert_chars(params: &str, state: &mut AnsiRenderState) {
     let n = parse_cursor_n(params);
 
@@ -929,6 +942,13 @@ mod tests {
         let mut state = AnsiRenderState::default();
         ansi_to_html_streaming("abcd\u{1b}[D", &mut state);
         assert_eq!(render_buffer(&state), "abcd");
+    }
+
+    #[test]
+    fn csi_cursor_horizontal_absolute_rewrites_from_column() {
+        let mut state = AnsiRenderState::default();
+        ansi_to_html_streaming("PS C:\\repo> ls\u{1b}[13Gls -h", &mut state);
+        assert_eq!(render_buffer(&state), "PS C:\\repo&gt; ls -h");
     }
 
     #[test]

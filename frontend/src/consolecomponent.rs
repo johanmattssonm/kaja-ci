@@ -1350,6 +1350,24 @@ fn process_build_output(component_id: &str, chunk: String) {
             return;
         }
 
+        if resp.action == "POWER_SINGLE_LINE" {
+            element.set_class_name("terminal-output terminal-mono");
+
+            let Some(component) = ConsoleComponent::get_component(component_id) else {
+                gloo::console::error!("No console component found for output.", component_id);
+                return;
+            };
+
+            let rendered = {
+                let mut context = component.borrow_mut();
+                color::append_ansi_chunk(&mut context.ansi_render_state, &stdout, resp.cursor_col)
+            };
+
+            element.set_inner_html(&rendered);
+            element.set_scroll_top(element.scroll_height());
+            return;
+        }
+
         element.set_class_name("terminal-output");
 
         let Some(component) = ConsoleComponent::get_component(component_id) else {

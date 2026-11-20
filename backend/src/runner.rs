@@ -1081,7 +1081,7 @@ async fn attach_to_powershell_session(
             }
 
             state.feed(output.as_str());
-            send_powerline(&mut attached_session, &state).await;
+            send_powerline(&mut attached_session, &state, output.as_str()).await;
         }
     });
 
@@ -1262,13 +1262,23 @@ async fn send_stdout(session: &mut Session, line: &str) {
     }
 }
 
-async fn send_powerline(session: &mut Session, state: &TerminalScreen) {
-    let action = ActionResponse {
-        stdout: Some(state.to_text()),
-        action: "POWERLINE".to_string(),
-        status: None,
-        cursor_row: Some(state.cursor_row),
-        cursor_col: Some(state.cursor_col),
+async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &str) {
+    let action = if state.in_alternate_screen() {
+        ActionResponse {
+            stdout: Some(state.to_text()),
+            action: "POWERLINE".to_string(),
+            status: None,
+            cursor_row: Some(state.cursor_row),
+            cursor_col: Some(state.cursor_col),
+        }
+    } else {
+        ActionResponse {
+            stdout: Some(chunk.to_string()),
+            action: "POWER_SINGLE_LINE".to_string(),
+            status: None,
+            cursor_row: None,
+            cursor_col: Some(state.cursor_col),
+        }
     };
 
     if let Ok(json) = serde_json::to_string(&action) {
@@ -2477,7 +2487,7 @@ async fn start_build(
 
             append_task_history(task_key.as_str(), chunk.as_str()).await;
             state.feed(chunk.as_str());
-            send_powerline(session, &state).await;
+            send_powerline(session, &state, chunk.as_str()).await;
         }
 
         send_status(session, "SUCCESS").await;

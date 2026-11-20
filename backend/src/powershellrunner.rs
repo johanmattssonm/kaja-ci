@@ -81,7 +81,13 @@ pub fn run_in_powershell(
     })?;
 
     let mut cmd = CommandBuilder::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
-    cmd.args(["-NoLogo", "-NoProfile"]);
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NoExit",
+        "-Command",
+        "Remove-Module PSReadLine -ErrorAction SilentlyContinue",
+    ]);
     cmd.cwd(resolve_powershell_cwd());
 
     let mut child = pair.slave.spawn_command(cmd)?;
@@ -381,6 +387,18 @@ fn strip_cpr_queries(input: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
                         continue;
                     }
                 }
+
+                if input[i + 2] == b'?' {
+                    if i + 4 >= input.len() {
+                        return (out, cpr_count, input[i..].to_vec());
+                    }
+
+                    if input[i + 3] == b'6' && input[i + 4] == b'n' {
+                        cpr_count += 1;
+                        i += 5;
+                        continue;
+                    }
+                }
             }
         }
 
@@ -512,6 +530,14 @@ mod tests {
     #[test]
     fn strips_single_cpr_query() {
         let (out, count, pending) = strip_cpr_queries(b"\x1b[6nPS>");
+        assert_eq!(out, b"PS>");
+        assert_eq!(count, 1);
+        assert_eq!(pending, b"");
+    }
+
+    #[test]
+    fn strips_private_cpr_query() {
+        let (out, count, pending) = strip_cpr_queries(b"\x1b[?6nPS>");
         assert_eq!(out, b"PS>");
         assert_eq!(count, 1);
         assert_eq!(pending, b"");
