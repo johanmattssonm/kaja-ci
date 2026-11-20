@@ -1066,15 +1066,24 @@ async fn attach_to_powershell_session(
     let mut attached_session = session.clone();
 
     actix_web::rt::spawn(async move {
+        let mut state = TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
+        let mut utf8_pending = Vec::new();
+
         loop {
             let chunk = match actix_web::rt::task::spawn_blocking(power_out).await {
                 Ok(Some(chunk)) => chunk,
                 _ => break,
             };
 
-            let output = String::from_utf8_lossy(&chunk).to_string();
+            utf8_pending.extend_from_slice(&chunk);
+            let output = decode_utf8_chunk(&mut utf8_pending);
+            if output.is_empty() {
+                continue;
+            }
+
             println!("[power_channels][out] {}", output);
-            send_stdout(&mut attached_session, output.as_str()).await;
+            state.feed(output.as_str());
+            send_powerline(&mut attached_session, &state).await;
         }
     });
 
@@ -1248,6 +1257,20 @@ async fn send_stdout(session: &mut Session, line: &str) {
         status: None,
         cursor_row: None,
         cursor_col: None,
+    };
+
+    if let Ok(json) = serde_json::to_string(&action) {
+        let _ = session.text(json).await;
+    }
+}
+
+async fn send_powerline(session: &mut Session, state: &TerminalScreen) {
+    let action = ActionResponse {
+        stdout: Some(state.to_text()),
+        action: "POWERLINE".to_string(),
+        status: None,
+        cursor_row: Some(state.cursor_row),
+        cursor_col: Some(state.cursor_col),
     };
 
     if let Ok(json) = serde_json::to_string(&action) {
@@ -1648,13 +1671,13 @@ fn mirror_powershell_stdout_to_terminal(
     stdout_tx: &broadcast::Sender<String>,
     chunk: &str,
 ) {
-    if chunk.is_empty() {
-        return;
-    }
-
-    // Mirror the raw PowerShell output into the task stream so prompts like
-    // `PS C:\...>` are sent to the terminal exactly as produced.
-    broadcast_task_stdout(task_key, stdout_tx, chunk.to_string());
+    let _ = (task_key, stdout_tx, chunk);
+    // Intentionally no-op.
+    //
+    // The PTY read loop already emits a normalized terminal update payload
+    // (including cursor position) for every chunk via `queue_terminal_update`.
+    // Mirroring the raw chunk a second time causes duplicate/concatenated
+    // command lines in the web terminal (for example `lsls ls -ls -h`).
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -2458,10 +2481,7 @@ async fn start_build(
             println!("[power_channels][out] {}", chunk);
             append_task_history(task_key.as_str(), chunk.as_str()).await;
             state.feed(chunk.as_str());
-
-            if let Some(payload) = build_terminal_action_payload(&state, chunk.as_str(), false) {
-                let _ = session.text(payload).await;
-            }
+            send_powerline(session, &state).await;
         }
 
         send_status(session, "SUCCESS").await;

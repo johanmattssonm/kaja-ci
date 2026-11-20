@@ -23,6 +23,7 @@ pub(crate) struct AnsiRenderState {
     current_line_cells: Vec<StyledCell>,
     cursor_col: usize,
     insert_mode: bool,
+    clear_line_on_next_print_after_cr: bool,
 }
 
 pub fn append_ansi_chunk(
@@ -717,6 +718,7 @@ fn append_text_with_controls(text: &str, state: &mut AnsiRenderState) {
                 flush_text_run(&run, state);
                 run.clear();
                 state.cursor_col = 0;
+                state.clear_line_on_next_print_after_cr = true;
             }
             '\n' => {
                 flush_text_run(&run, state);
@@ -725,6 +727,7 @@ fn append_text_with_controls(text: &str, state: &mut AnsiRenderState) {
                 state.lines.push(rendered_line);
                 state.current_line_cells.clear();
                 state.cursor_col = 0;
+                state.clear_line_on_next_print_after_cr = false;
             }
             '\u{0008}' => {
                 // BS moves the cursor left by one cell; it should not delete by itself.
@@ -745,6 +748,12 @@ fn flush_text_run(run: &str, state: &mut AnsiRenderState) {
     }
 
     for ch in run.chars() {
+        if state.clear_line_on_next_print_after_cr {
+            state.current_line_cells.clear();
+            state.cursor_col = 0;
+            state.clear_line_on_next_print_after_cr = false;
+        }
+
         let mut buf = [0u8; 4];
         let ch_str = ch.encode_utf8(&mut buf);
         let Some(cell) = make_cell(ch_str, state) else {
@@ -882,6 +891,16 @@ mod tests {
         let mut state = AnsiRenderState::default();
         ansi_to_html_streaming("Compiling foo\r", &mut state);
         assert_eq!(render_buffer(&state), "Compiling foo");
+    }
+
+    #[test]
+    fn carriage_return_with_shorter_rewrite_clears_line_tail() {
+        let mut state = AnsiRenderState::default();
+        ansi_to_html_streaming(
+            "PS C:\\repo> lsls ls -ls -h\rPS C:\\repo> ls -h",
+            &mut state,
+        );
+        assert_eq!(render_buffer(&state), "PS C:\\repo&gt; ls -h");
     }
 
     #[test]

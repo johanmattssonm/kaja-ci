@@ -1331,7 +1331,7 @@ fn process_build_output(component_id: &str, chunk: String) {
     }
 
     if let Some(stdout) = resp.stdout {
-        if resp.action == "SCREEN" {
+        if resp.action == "SCREEN" || resp.action == "POWERLINE" {
             let rendered = match (resp.cursor_row, resp.cursor_col) {
                 (Some(row), Some(col)) => {
                     color::render_terminal_screen_with_cursor(&stdout, row, col)
@@ -1339,8 +1339,14 @@ fn process_build_output(component_id: &str, chunk: String) {
                 _ => color::render_terminal_screen(&stdout),
             };
 
-            element.set_class_name("terminal-output terminal-mono terminal-fullscreen");
+            if resp.action == "SCREEN" {
+                element.set_class_name("terminal-output terminal-mono terminal-fullscreen");
+            } else {
+                element.set_class_name("terminal-output terminal-mono");
+            }
+
             element.set_inner_html(&rendered);
+            element.set_scroll_top(element.scroll_height());
             return;
         }
 
