@@ -1263,12 +1263,22 @@ async fn send_stdout(session: &mut Session, line: &str) {
 }
 
 async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &str) {
-    let action = ActionResponse {
-        stdout: Some(chunk.to_string()),
-        action: "POWER_SINGLE_LINE".to_string(),
-        status: None,
-        cursor_row: Some(state.cursor_row),
-        cursor_col: Some(state.cursor_col),
+    let action = if state.in_alternate_screen() {
+        ActionResponse {
+            stdout: Some(state.to_text()),
+            action: "POWERLINE".to_string(),
+            status: None,
+            cursor_row: Some(state.cursor_row),
+            cursor_col: Some(state.cursor_col),
+        }
+    } else {
+        ActionResponse {
+            stdout: Some(chunk.to_string()),
+            action: "POWER_SINGLE_LINE".to_string(),
+            status: None,
+            cursor_row: None,
+            cursor_col: Some(state.cursor_col),
+        }
     };
 
     if let Ok(json) = serde_json::to_string(&action) {
