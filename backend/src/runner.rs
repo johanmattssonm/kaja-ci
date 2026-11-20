@@ -1272,6 +1272,8 @@ async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &s
             cursor_col: Some(state.cursor_col),
         }
     } else {
+        println!("\"{chunk}\" | hex: {:02X?}", chunk.as_bytes());
+
         ActionResponse {
             stdout: Some(chunk.to_string()),
             action: "POWER_SINGLE_LINE".to_string(),

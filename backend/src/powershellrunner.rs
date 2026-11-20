@@ -260,6 +260,11 @@ fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {
                 out.push(b'\r');
                 i += 1;
             }
+            b'\t' => {
+                println!("TAB");
+                out.push(b'\t');
+                i += 1;
+            }
             b => {
                 out.push(b);
                 i += 1;
