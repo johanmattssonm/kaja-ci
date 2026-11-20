@@ -811,7 +811,7 @@ mod tests {
         let mut screen = TerminalScreen::new(2, 8);
         screen.feed("\u{1b}[?1049hhi");
 
-        let payload = build_terminal_action_payload(&screen, "ignored").unwrap();
+        let payload = build_terminal_action_payload(&screen, "ignored", false).unwrap();
         let response: ActionResponse = serde_json::from_str(payload.as_str()).unwrap();
 
         assert_eq!(response.action, "SCREEN");
@@ -825,7 +825,7 @@ mod tests {
         let mut screen = TerminalScreen::new(2, 8);
         screen.feed("hello");
 
-        let payload = build_terminal_action_payload(&screen, "hello").unwrap();
+        let payload = build_terminal_action_payload(&screen, "hello", false).unwrap();
         let response: ActionResponse = serde_json::from_str(payload.as_str()).unwrap();
 
         assert_eq!(response.action, "STDOUT");
@@ -1346,7 +1346,12 @@ fn resolve_action_command(action: &Action) -> Option<String> {
 fn command_to_executable(action: &Action) -> Option<CommandBuilder> {
     let folder = action.folder.as_deref()?;
     let command = resolve_action_command(action)?;
-    parse_command(Some(command), folder).ok()
+    parse_command(
+        Some(command),
+        folder,
+        is_terminal_action(action.action.as_str()),
+    )
+    .ok()
 }
 
 fn find_task_command_in_json(config_json: &serde_json::Value, task_name: &str) -> Option<String> {
@@ -1468,6 +1473,29 @@ fn apply_git_http_workaround(program: &str, args: &[String]) -> Vec<String> {
 
 #[cfg(target_os = "windows")]
 fn resolve_windows_powershell_exe() -> String {
+    // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
+    // for downstream renderers than legacy Windows PowerShell 5.1.
+    let mut candidates = Vec::<PathBuf>::new();
+
+    for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Ok(base) = env::var(key) {
+            let trimmed = base.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let root = PathBuf::from(trimmed).join("PowerShell");
+            candidates.push(root.join("7").join("pwsh.exe"));
+            candidates.push(root.join("7-preview").join("pwsh.exe"));
+        }
+    }
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+
     if let Ok(system_root) = env::var("SystemRoot") {
         let trimmed = system_root.trim();
         if !trimmed.is_empty() {
@@ -1483,6 +1511,23 @@ fn resolve_windows_powershell_exe() -> String {
     }
 
     r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
+}
+
+#[cfg(target_os = "windows")]
+fn wrap_powershell_command_with_color(command: &str) -> String {
+    format!(
+        "$env:TERM='xterm-256color'; $env:COLORTERM='truecolor'; $env:CLICOLOR='1'; $env:CLICOLOR_FORCE='1'; if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; & {{ {command} }} 2>&1"
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn apply_terminal_env_to_std_process(command: &mut Command, rows: u16, cols: u16) {
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    command.env("CLICOLOR", "1");
+    command.env("CLICOLOR_FORCE", "1");
+    command.env("LINES", rows.to_string());
+    command.env("COLUMNS", cols.to_string());
 }
 
 fn runner_shell_label() -> String {
@@ -1511,11 +1556,13 @@ fn mirror_powershell_stdout_to_terminal(
     stdout_tx: &broadcast::Sender<String>,
     chunk: &str,
 ) {
-    broadcast_task_stdout(
-        task_key,
-        stdout_tx,
-        format!("powershell stdout:\n{}", chunk),
-    );
+    if chunk.is_empty() {
+        return;
+    }
+
+    // Mirror the raw PowerShell output into the task stream so prompts like
+    // `PS C:\...>` are sent to the terminal exactly as produced.
+    broadcast_task_stdout(task_key, stdout_tx, chunk.to_string());
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -1526,20 +1573,55 @@ fn mirror_powershell_stdout_to_terminal(
 ) {
 }
 
-fn parse_command(command: Option<String>, folder: &str) -> Result<CommandBuilder, String> {
+#[cfg(target_os = "windows")]
+fn normalize_windows_stdin(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    let mut prev_was_cr = false;
+
+    for ch in input.chars() {
+        if ch == '\n' && !prev_was_cr {
+            out.push('\r');
+            out.push('\n');
+            prev_was_cr = false;
+            continue;
+        }
+
+        out.push(ch);
+        prev_was_cr = ch == '\r';
+    }
+
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+fn normalize_windows_stdin(input: &str) -> String {
+    input.to_string()
+}
+
+fn parse_command(
+    command: Option<String>,
+    folder: &str,
+    interactive_terminal: bool,
+) -> Result<CommandBuilder, String> {
     let command = command.ok_or_else(|| "No command".to_string())?;
 
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let wrapped_command = format!("& {{ {command} }} 2>&1 | Out-String -Stream");
+        if interactive_terminal {
+            let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
+            cmd.arg("-NoLogo");
+            cmd
+        } else {
+            let wrapped_command = wrap_powershell_command_with_color(command.as_str());
 
-        let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
-        cmd.arg("-NoProfile");
-        cmd.arg("-ExecutionPolicy");
-        cmd.arg("Bypass");
-        cmd.arg("-Command");
-        cmd.arg(wrapped_command);
-        cmd
+            let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
+            cmd.arg("-NoProfile");
+            cmd.arg("-ExecutionPolicy");
+            cmd.arg("Bypass");
+            cmd.arg("-Command");
+            cmd.arg(wrapped_command);
+            cmd
+        }
     };
 
     #[cfg(not(target_os = "windows"))]
@@ -1821,11 +1903,23 @@ async fn start_detached_action(
             return Err(RunTaskError::NoCommandConfigured(action_name.clone()));
         };
 
-        let wrapped_command = format!("& {{ {command} }} 2>&1 | Out-String -Stream");
+        let mut process = Command::new(resolve_windows_powershell_exe());
 
-        let mut child = match Command::new(resolve_windows_powershell_exe())
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"])
-            .arg(&wrapped_command)
+        if is_terminal_action(action_name.as_str()) {
+            process.arg("-NoLogo");
+        } else {
+            let wrapped_command = wrap_powershell_command_with_color(command.as_str());
+            process
+                .arg("-NoProfile")
+                .arg("-ExecutionPolicy")
+                .arg("Bypass")
+                .arg("-Command")
+                .arg(wrapped_command);
+        }
+
+        apply_terminal_env_to_std_process(&mut process, TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS);
+
+        let mut child = match process
             .current_dir(project_folder.as_str())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -1919,6 +2013,8 @@ async fn start_detached_action(
                 let Some(stdin_handle) = stdin.as_mut() else {
                     break;
                 };
+
+                let data = normalize_windows_stdin(data.as_str());
 
                 if stdin_handle.write_all(data.as_bytes()).is_err() {
                     break;
@@ -2255,6 +2351,7 @@ async fn start_detached_action(
                                     &stdout_tx_reader,
                                     &state,
                                     chunk.as_str(),
+                                    force_screen,
                                 );
                             }
                         }
@@ -2281,6 +2378,7 @@ async fn start_detached_action(
                             &stdout_tx_reader,
                             &state,
                             chunk.as_str(),
+                            force_screen,
                         );
                     }
                     Err(err) if err.raw_os_error() == Some(5) => {
@@ -2441,8 +2539,12 @@ fn broadcast_task_status(stdout_tx: &broadcast::Sender<String>, status: &str) {
     }
 }
 
-fn build_terminal_action_payload(state: &TerminalScreen, chunk: &str) -> Option<String> {
-    let action = if state.in_alternate_screen() {
+fn build_terminal_action_payload(
+    state: &TerminalScreen,
+    chunk: &str,
+    force_screen: bool,
+) -> Option<String> {
+    let action = if force_screen || state.in_alternate_screen() {
         ActionResponse {
             stdout: Some(state.to_text()),
             action: "SCREEN".to_string(),
@@ -2467,8 +2569,11 @@ fn queue_terminal_update(
     tx: &mpsc::Sender<OutputPacket>,
     state: &TerminalScreen,
     chunk: String,
+    force_screen: bool,
 ) -> bool {
-    let Some(websocket_payload) = build_terminal_action_payload(state, chunk.as_str()) else {
+    let Some(websocket_payload) =
+        build_terminal_action_payload(state, chunk.as_str(), force_screen)
+    else {
         eprintln!("Failed to build response package.");
         return false;
     };
@@ -2485,6 +2590,7 @@ fn broadcast_terminal_update(
     stdout_tx: &broadcast::Sender<String>,
     state: &TerminalScreen,
     chunk: &str,
+    force_screen: bool,
 ) {
     append_task_history_blocking(task_key, chunk);
 
@@ -2492,7 +2598,7 @@ fn broadcast_terminal_update(
         mark_activity(&last_activity);
     }
 
-    let Some(payload) = build_terminal_action_payload(state, chunk) else {
+    let Some(payload) = build_terminal_action_payload(state, chunk, force_screen) else {
         eprintln!("Failed to build response package.");
         return;
     };
@@ -2629,6 +2735,12 @@ async fn start_build(
 
     let (sender, mut receiver) = mpsc::channel::<OutputPacket>(100);
     let tx = sender.clone();
+    // Do not force SCREEN mode for terminal actions.
+    // SCREEN payloads are plain character grids and do not carry ANSI style
+    // state, so forcing SCREEN strips color information from normal streams.
+    // We still switch to SCREEN automatically when the process enters the
+    // alternate screen buffer (handled by TerminalScreen state).
+    let force_screen = false;
 
     let last_activity_reader = last_activity.clone();
     let task_key_reader = task_key.clone();
@@ -2659,7 +2771,7 @@ async fn start_build(
                                 chunk.as_str(),
                             );
                             state.feed(&chunk);
-                            if !queue_terminal_update(&tx, &state, chunk) {
+                            if !queue_terminal_update(&tx, &state, chunk, force_screen) {
                                 break;
                             }
                         }
@@ -2684,7 +2796,7 @@ async fn start_build(
                     state.feed(&chunk);
                     mark_activity(&last_activity_reader);
 
-                    if !queue_terminal_update(&tx, &state, chunk) {
+                    if !queue_terminal_update(&tx, &state, chunk, force_screen) {
                         break;
                     }
                 }
@@ -2713,6 +2825,8 @@ async fn start_build(
 
     std::thread::spawn(move || {
         while let Some(data) = input_rx.blocking_recv() {
+            let data = normalize_windows_stdin(data.as_str());
+
             if writer.write_all(data.as_bytes()).is_err() {
                 break;
             }
