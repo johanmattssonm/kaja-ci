@@ -1041,7 +1041,6 @@ async fn flush_pending_powershell_stdin(task_key: &str, stdin_state: Arc<Mutex<B
             break;
         };
 
-        println!("[power_channels][in] {}", pending);
         if power_in(pending.clone().into_bytes()).is_err() {
             let mut state = stdin_state.lock().await;
             state.pending.push_front(pending);
@@ -1081,7 +1080,6 @@ async fn attach_to_powershell_session(
                 continue;
             }
 
-            println!("[power_channels][out] {}", output);
             state.feed(output.as_str());
             send_powerline(&mut attached_session, &state).await;
         }
@@ -1353,7 +1351,6 @@ async fn process_std_in(action: Action, stdin_state: Arc<Mutex<BuildInputState>>
 
     #[cfg(target_os = "windows")]
     if task_key.as_deref() == Some(WINDOWS_POWERSHELL_TASK_KEY) {
-        println!("[power_channels][in] {}", input_line);
         if power_in(input_line.clone().into_bytes()).is_err() {
             let mut state = stdin_state.lock().await;
             state.pending.push_front(input_line);
@@ -2478,7 +2475,6 @@ async fn start_build(
                 continue;
             }
 
-            println!("[power_channels][out] {}", chunk);
             append_task_history(task_key.as_str(), chunk.as_str()).await;
             state.feed(chunk.as_str());
             send_powerline(session, &state).await;

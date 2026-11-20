@@ -29,12 +29,6 @@ fn store_power_channels(input_tx: mpsc::Sender<Vec<u8>>, output_rx: mpsc::Receiv
 }
 
 pub fn power_in(input: Vec<u8>) -> anyhow::Result<()> {
-    println!(
-        "[power_channels][in] utf={:?} hex={}",
-        bytes_to_utf(&input),
-        bytes_to_hex(&input)
-    );
-
     let input_tx = {
         let state = power_channels()
             .lock()
@@ -61,8 +55,6 @@ pub fn power_out() -> Option<Vec<u8>> {
 }
 
 pub fn main_powershell() -> anyhow::Result<()> {
-    println!("main_powershell");
-
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
     store_power_channels(input_tx, output_rx);
@@ -92,7 +84,6 @@ pub fn run_in_powershell(
     cmd.args(["-NoLogo", "-NoProfile"]);
     cmd.cwd(resolve_powershell_cwd());
 
-    println!("Starting powershell.");
     let mut child = pair.slave.spawn_command(cmd)?;
 
     // Keep the slave handle alive for the lifetime of this function.
@@ -130,12 +121,6 @@ pub fn run_in_powershell(
                     }
 
                     if !sanitized_out.is_empty() {
-                        println!(
-                            "[power_channels][out] utf={:?} hex={}",
-                            bytes_to_utf(&sanitized_out),
-                            bytes_to_hex(&sanitized_out)
-                        );
-
                         if output_tx.send(sanitized_out).is_err() {
                             eprintln!("[pty->main] output receiver dropped");
                             break;
@@ -247,18 +232,6 @@ fn resolve_powershell_cwd() -> PathBuf {
     }
 
     current
-}
-
-fn bytes_to_hex(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|b| format!("{b:02X}"))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn bytes_to_utf(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).to_string()
 }
 
 fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {
