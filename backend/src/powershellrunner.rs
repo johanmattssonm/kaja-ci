@@ -1,0 +1,585 @@
+use crate::runner::TERMINAL_PTY_COLS;
+use crate::runner::TERMINAL_PTY_ROWS;
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use std::{
+    io::{Read, Write},
+    sync::{Arc, Mutex, OnceLock, mpsc},
+    thread,
+    time::Duration,
+};
+
+struct PowerChannels {
+    input_tx: mpsc::Sender<Vec<u8>>,
+    output_rx: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>,
+}
+
+fn power_channels() -> &'static Mutex<Option<PowerChannels>> {
+    static POWER_CHANNELS: OnceLock<Mutex<Option<PowerChannels>>> = OnceLock::new();
+    POWER_CHANNELS.get_or_init(|| Mutex::new(None))
+}
+
+fn store_power_channels(input_tx: mpsc::Sender<Vec<u8>>, output_rx: mpsc::Receiver<Vec<u8>>) {
+    if let Ok(mut state) = power_channels().lock() {
+        *state = Some(PowerChannels {
+            input_tx,
+            output_rx: Arc::new(Mutex::new(output_rx)),
+        });
+    }
+}
+
+pub fn power_in(input: Vec<u8>) -> anyhow::Result<()> {
+    println!(
+        "[power_channels][in] utf={:?} hex={}",
+        bytes_to_utf(&input),
+        bytes_to_hex(&input)
+    );
+
+    let input_tx = {
+        let state = power_channels()
+            .lock()
+            .map_err(|_| anyhow::anyhow!("power channel lock poisoned"))?;
+        let channels = state
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("power channels not initialized"))?;
+        channels.input_tx.clone()
+    };
+
+    input_tx
+        .send(input)
+        .map_err(|_| anyhow::anyhow!("power input receiver dropped"))
+}
+
+pub fn power_out() -> Option<Vec<u8>> {
+    let output_rx = {
+        let state = power_channels().lock().ok()?;
+        state.as_ref()?.output_rx.clone()
+    };
+
+    let rx = output_rx.lock().ok()?;
+    rx.recv().ok()
+}
+
+pub fn main_powershell() -> anyhow::Result<()> {
+    println!("main_powershell");
+
+    let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+    let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
+    store_power_channels(input_tx, output_rx);
+
+    thread::spawn(move || {
+        if let Err(err) = run_in_powershell(input_rx, output_tx) {
+            eprintln!("[main_powershell] run_in_powershell error: {err}");
+        }
+    });
+
+    Ok(())
+}
+
+pub fn run_in_powershell(
+    input_rx: mpsc::Receiver<Vec<u8>>,
+    output_tx: mpsc::Sender<Vec<u8>>,
+) -> anyhow::Result<()> {
+    let pty = native_pty_system();
+    let pair = pty.openpty(PtySize {
+        rows: TERMINAL_PTY_ROWS,
+        cols: TERMINAL_PTY_COLS,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+
+    let mut cmd = CommandBuilder::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    cmd.args(["-NoLogo", "-NoProfile"]);
+
+    println!("Starting powershell.");
+    let mut child = pair.slave.spawn_command(cmd)?;
+
+    // Keep the slave handle alive for the lifetime of this function.
+    // On Windows PTY/ConPTY paths, dropping it immediately can cause
+    // surprising behavior depending on handle inheritance details.
+    let _slave = pair.slave;
+
+    let mut reader = pair.master.try_clone_reader()?;
+    let mut writer = pair.master.take_writer()?;
+
+    let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
+
+    let pty_output_thread = thread::spawn(move || {
+        let mut buf = [0u8; 1024];
+        let mut pending = Vec::new();
+
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => {
+                    eprintln!("[pty] EOF");
+                    break;
+                }
+                Ok(n) => {
+                    let mut combined = pending;
+                    combined.extend_from_slice(&buf[..n]);
+
+                    let (sanitized_out, cpr_count, trailing_pending) = strip_cpr_queries(&combined);
+                    pending = trailing_pending;
+
+                    for _ in 0..cpr_count {
+                        // Reply to CPR (ESC [ 6 n) so PSReadLine doesn't block.
+                        let reply = format!("\x1b[{};{}R", TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS)
+                            .into_bytes();
+                        let _ = auto_input_tx.send(reply);
+                    }
+
+                    if !sanitized_out.is_empty() {
+                        println!(
+                            "[power_channels][out] utf={:?} hex={}",
+                            bytes_to_utf(&sanitized_out),
+                            bytes_to_hex(&sanitized_out)
+                        );
+
+                        if output_tx.send(sanitized_out).is_err() {
+                            eprintln!("[pty->main] output receiver dropped");
+                            break;
+                        }
+                    }
+                }
+                Err(err) => {
+                    eprintln!("[pty] read error: {err}");
+                    break;
+                }
+            }
+        }
+
+        eprintln!("[pty output thread] exiting");
+    });
+
+    // Send a deterministic startup probe once the reader thread is running.
+    writer.write_all(b"Write-Output '__KAJA_PTY_READY__'\r\n")?;
+    writer.flush()?;
+
+    let (child_exit_tx, child_exit_rx) = mpsc::channel::<()>();
+    let child_wait_thread = thread::spawn(move || {
+        match child.wait() {
+            Ok(status) => eprintln!("[power child] exited with status: {status:?}"),
+            Err(err) => eprintln!("[power child] wait error: {err}"),
+        }
+        let _ = child_exit_tx.send(());
+    });
+
+    let mut pending_prefix = None;
+    let mut pending_ss3 = Vec::new();
+
+    loop {
+        if child_exit_rx.try_recv().is_ok() {
+            println!("power exit.");
+            break;
+        }
+
+        while let Ok(auto) = auto_input_rx.try_recv() {
+            if let Err(err) = writer.write_all(&auto) {
+                eprintln!("[auto->pty] write_all error: {err}");
+                break;
+            }
+            if let Err(err) = writer.flush() {
+                eprintln!("[auto->pty] flush error: {err}");
+                break;
+            }
+        }
+
+        match input_rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(mapped) => {
+                let mapped =
+                    normalize_windows_extended_keys(&mapped, &mut pending_prefix, &mut pending_ss3);
+                let mapped = normalize_line_endings_for_pty(&mapped);
+
+                if let Err(err) = writer.write_all(&mapped) {
+                    eprintln!("[stdin->pty] write_all error: {err}");
+                    break;
+                }
+                if let Err(err) = writer.flush() {
+                    eprintln!("[stdin->pty] flush error: {err}");
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // Keep waiting for stdin while powershell stays alive.
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                eprintln!("[main] input channel disconnected");
+                break;
+            }
+        }
+    }
+
+    drop(writer);
+
+    if let Err(err) = pty_output_thread.join() {
+        eprintln!("[run_in_powershell] pty output thread join error: {err:?}");
+    }
+
+    if let Err(err) = child_wait_thread.join() {
+        eprintln!("[run_in_powershell] child wait thread join error: {err:?}");
+    }
+
+    eprintln!("[run_in_powershell] exiting");
+    Ok(())
+}
+
+fn bytes_to_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn bytes_to_utf(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes).to_string()
+}
+
+fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < input.len() {
+        match input[i] {
+            b'\r' => {
+                out.push(b'\r');
+                out.push(b'\n');
+                // Collapse CRLF into a single CRLF to avoid duplicate Enter.
+                if i + 1 < input.len() && input[i + 1] == b'\n' {
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            b'\n' => {
+                out.push(b'\r');
+                out.push(b'\n');
+                i += 1;
+            }
+            b => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+
+    out
+}
+
+fn normalize_windows_extended_keys(
+    input: &[u8],
+    pending_prefix: &mut Option<u8>,
+    pending_ss3: &mut Vec<u8>,
+) -> Vec<u8> {
+    // In some Windows console paths, arrows arrive as legacy extended key bytes
+    // (0x00/0xE0 prefix + scan code) instead of ANSI CSI sequences.
+    let mut buffer = Vec::with_capacity(pending_ss3.len() + input.len());
+    buffer.extend_from_slice(pending_ss3);
+    buffer.extend_from_slice(input);
+    pending_ss3.clear();
+
+    let mut out = Vec::with_capacity(buffer.len());
+    let mut i = 0;
+
+    if let Some(prefix) = pending_prefix.take() {
+        if let Some(&scan) = buffer.first() {
+            match (prefix, scan) {
+                (0x00 | 0xE0, 0x48) => out.extend_from_slice(b"\x1b[A"), // Up
+                (0x00 | 0xE0, 0x50) => out.extend_from_slice(b"\x1b[B"), // Down
+                _ => {
+                    out.push(prefix);
+                    out.push(scan);
+                }
+            }
+            i = 1;
+        } else {
+            *pending_prefix = Some(prefix);
+            return out;
+        }
+    }
+
+    while i < buffer.len() {
+        // Some terminal paths emit SS3 cursor sequences (ESC O A/B) for arrows.
+        // Normalize to CSI (ESC [ A/B) so shells/readline receive a stable form.
+        if buffer[i] == 0x1B {
+            if i + 1 >= buffer.len() {
+                pending_ss3.extend_from_slice(&buffer[i..]);
+                break;
+            }
+            if buffer[i + 1] == b'O' {
+                if i + 2 >= buffer.len() {
+                    pending_ss3.extend_from_slice(&buffer[i..]);
+                    break;
+                }
+                match buffer[i + 2] {
+                    b'A' => {
+                        out.extend_from_slice(b"\x1b[A"); // Up
+                        i += 3;
+                        continue;
+                    }
+                    b'B' => {
+                        out.extend_from_slice(b"\x1b[B"); // Down
+                        i += 3;
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        if buffer[i] == 0x00 || buffer[i] == 0xE0 {
+            if i + 1 >= buffer.len() {
+                *pending_prefix = Some(buffer[i]);
+                break;
+            }
+
+            match buffer[i + 1] {
+                0x48 => {
+                    out.extend_from_slice(b"\x1b[A"); // Up
+                    i += 2;
+                    continue;
+                }
+                0x50 => {
+                    out.extend_from_slice(b"\x1b[B"); // Down
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+
+        out.push(buffer[i]);
+        i += 1;
+    }
+
+    out
+}
+
+fn strip_cpr_queries(input: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+    let mut cpr_count = 0;
+
+    while i < input.len() {
+        if input[i] == 0x1B {
+            // Keep incomplete escape tails for the next read.
+            if i + 1 >= input.len() {
+                return (out, cpr_count, input[i..].to_vec());
+            }
+
+            if input[i + 1] == b'[' {
+                if i + 2 >= input.len() {
+                    return (out, cpr_count, input[i..].to_vec());
+                }
+
+                if input[i + 2] == b'6' {
+                    if i + 3 >= input.len() {
+                        return (out, cpr_count, input[i..].to_vec());
+                    }
+
+                    if input[i + 3] == b'n' {
+                        cpr_count += 1;
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        out.push(input[i]);
+        i += 1;
+    }
+
+    (out, cpr_count, Vec::new())
+}
+
+fn sanitize_cpr_sequences(input: &[u8], max_rows: u16, max_cols: u16) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < input.len() {
+        if input[i] == 0x1B && i + 1 < input.len() && input[i + 1] == b'[' {
+            let start = i;
+            i += 2;
+
+            let row_start = i;
+            while i < input.len() && input[i].is_ascii_digit() {
+                i += 1;
+            }
+
+            if i == row_start || i >= input.len() || input[i] != b';' {
+                out.push(input[start]);
+                i = start + 1;
+                continue;
+            }
+
+            let row = std::str::from_utf8(&input[row_start..i])
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok());
+
+            i += 1;
+            let col_start = i;
+            while i < input.len() && input[i].is_ascii_digit() {
+                i += 1;
+            }
+
+            if i == col_start || i >= input.len() || input[i] != b'R' {
+                out.push(input[start]);
+                i = start + 1;
+                continue;
+            }
+
+            let col = std::str::from_utf8(&input[col_start..i])
+                .ok()
+                .and_then(|s| s.parse::<u16>().ok());
+
+            if let (Some(row), Some(col)) = (row, col) {
+                let row = row.clamp(1, max_rows);
+                let col = col.clamp(1, max_cols);
+                let rewritten = format!("\x1b[{row};{col}R");
+                out.extend_from_slice(rewritten.as_bytes());
+                i += 1;
+                continue;
+            }
+
+            out.push(input[start]);
+            i = start + 1;
+            continue;
+        }
+
+        out.push(input[i]);
+        i += 1;
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        normalize_line_endings_for_pty, normalize_windows_extended_keys, sanitize_cpr_sequences,
+        strip_cpr_queries,
+    };
+
+    #[test]
+    fn clamps_cpr_to_pty_bounds() {
+        let input = b"\x1b[30;140R\r";
+        let out = sanitize_cpr_sequences(input, 24, 80);
+        assert_eq!(out, b"\x1b[24;80R\r");
+    }
+
+    #[test]
+    fn leaves_non_cpr_escape_sequences_unchanged() {
+        let input = b"\x1b[?25h\x1b[6n";
+        let out = sanitize_cpr_sequences(input, 24, 80);
+        assert_eq!(out, input);
+    }
+
+    #[test]
+    fn maps_cr_to_crlf() {
+        let out = normalize_line_endings_for_pty(b"\r");
+        assert_eq!(out, b"\r\n");
+    }
+
+    #[test]
+    fn maps_lf_to_crlf() {
+        let out = normalize_line_endings_for_pty(b"\n");
+        assert_eq!(out, b"\r\n");
+    }
+
+    #[test]
+    fn collapses_crlf_to_single_crlf() {
+        let out = normalize_line_endings_for_pty(b"\r\n");
+        assert_eq!(out, b"\r\n");
+    }
+
+    #[test]
+    fn maps_windows_up_extended_key_to_ansi() {
+        let mut pending = None;
+        let mut pending_ss3 = Vec::new();
+        let out = normalize_windows_extended_keys(&[0xE0, 0x48], &mut pending, &mut pending_ss3);
+        assert_eq!(out, b"\x1b[A");
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn maps_windows_down_extended_key_to_ansi() {
+        let mut pending = None;
+        let mut pending_ss3 = Vec::new();
+        let out = normalize_windows_extended_keys(&[0xE0, 0x50], &mut pending, &mut pending_ss3);
+        assert_eq!(out, b"\x1b[B");
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn strips_single_cpr_query() {
+        let (out, count, pending) = strip_cpr_queries(b"\x1b[6nPS>");
+        assert_eq!(out, b"PS>");
+        assert_eq!(count, 1);
+        assert_eq!(pending, b"");
+    }
+
+    #[test]
+    fn keeps_incomplete_cpr_as_pending() {
+        let (out, count, pending) = strip_cpr_queries(b"abc\x1b[6");
+        assert_eq!(out, b"abc");
+        assert_eq!(count, 0);
+        assert_eq!(pending, b"\x1b[6");
+    }
+
+    #[test]
+    fn maps_split_extended_up_across_reads() {
+        let mut pending = None;
+        let mut pending_ss3 = Vec::new();
+        let out1 = normalize_windows_extended_keys(&[0xE0], &mut pending, &mut pending_ss3);
+        assert_eq!(out1, b"");
+        assert_eq!(pending, Some(0xE0));
+
+        let out2 = normalize_windows_extended_keys(&[0x48], &mut pending, &mut pending_ss3);
+        assert_eq!(out2, b"\x1b[A");
+        assert_eq!(pending, None);
+    }
+
+    #[test]
+    fn maps_ss3_up_to_csi_up() {
+        let mut pending = None;
+        let mut pending_ss3 = Vec::new();
+        let out = normalize_windows_extended_keys(b"\x1bOA", &mut pending, &mut pending_ss3);
+        assert_eq!(out, b"\x1b[A");
+    }
+
+    #[test]
+    fn maps_ss3_down_to_csi_down() {
+        let mut pending = None;
+        let mut pending_ss3 = Vec::new();
+        let out = normalize_windows_extended_keys(b"\x1bOB", &mut pending, &mut pending_ss3);
+        assert_eq!(out, b"\x1b[B");
+    }
+
+    #[test]
+    fn maps_split_ss3_up_across_reads() {
+        let mut pending = None;
+        let mut pending_ss3 = Vec::new();
+
+        let out1 = normalize_windows_extended_keys(b"\x1b", &mut pending, &mut pending_ss3);
+        assert_eq!(out1, b"");
+        assert_eq!(pending_ss3, b"\x1b");
+
+        let out2 = normalize_windows_extended_keys(b"OA", &mut pending, &mut pending_ss3);
+        assert_eq!(out2, b"\x1b[A");
+        assert!(pending_ss3.is_empty());
+    }
+
+    #[test]
+    fn maps_split_ss3_down_across_reads() {
+        let mut pending = None;
+        let mut pending_ss3 = Vec::new();
+
+        let out1 = normalize_windows_extended_keys(b"\x1bO", &mut pending, &mut pending_ss3);
+        assert_eq!(out1, b"");
+        assert_eq!(pending_ss3, b"\x1bO");
+
+        let out2 = normalize_windows_extended_keys(b"B", &mut pending, &mut pending_ss3);
+        assert_eq!(out2, b"\x1b[B");
+        assert!(pending_ss3.is_empty());
+    }
+}
