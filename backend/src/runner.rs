@@ -1262,13 +1262,10 @@ async fn send_stdout(session: &mut Session, line: &str) {
     }
 }
 
-async fn send_powerline(session: &mut Session, state: &TerminalScreen, _chunk: &str) {
-    // Always send the full terminal snapshot for interactive PowerShell updates.
-    // Single-line streaming output can miss multi-step line rewrites used by shell
-    // completion, which corrupts the visible prompt/input line.
+async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &str) {
     let action = ActionResponse {
-        stdout: Some(state.to_text()),
-        action: "POWERLINE".to_string(),
+        stdout: Some(chunk.to_string()),
+        action: "POWER_SINGLE_LINE".to_string(),
         status: None,
         cursor_row: Some(state.cursor_row),
         cursor_col: Some(state.cursor_col),
