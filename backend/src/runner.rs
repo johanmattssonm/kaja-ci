@@ -20,8 +20,9 @@ use tokio::sync::{Mutex, broadcast, mpsc};
 
 const TASK_IDLE_TIMEOUT_SECONDS: u64 = 60 * 60;
 const TASK_IDLE_CHECK_INTERVAL_SECONDS: u64 = 30;
-const TERMINAL_PTY_ROWS: u16 = 20;
-const TERMINAL_PTY_COLS: u16 = 113;
+pub const TERMINAL_PTY_ROWS: u16 = 20;
+pub const TERMINAL_PTY_COLS: u16 = 113;
+const WINDOWS_POWERSHELL_TASK_KEY: &str = "powershell-running";
 
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
@@ -1023,6 +1024,72 @@ async fn flush_pending_stdin(task_key: &str, stdin_state: Arc<Mutex<BuildInputSt
     }
 }
 
+#[cfg(target_os = "windows")]
+async fn flush_pending_powershell_stdin(task_key: &str, stdin_state: Arc<Mutex<BuildInputState>>) {
+    loop {
+        let pending = {
+            let mut state = stdin_state.lock().await;
+
+            if state.task_key.as_deref() != Some(task_key) {
+                return;
+            }
+
+            state.pending.pop_front()
+        };
+
+        let Some(pending) = pending else {
+            break;
+        };
+
+        println!("[power_channels][in] {}", pending);
+        if power_in(pending.clone().into_bytes()).is_err() {
+            let mut state = stdin_state.lock().await;
+            state.pending.push_front(pending);
+            break;
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+async fn attach_to_powershell_session(
+    session: &mut Session,
+    stdin_state: Arc<Mutex<BuildInputState>>,
+    task_key: &str,
+) -> bool {
+    if task_key != WINDOWS_POWERSHELL_TASK_KEY {
+        return false;
+    }
+
+    send_status(session, "RUNNING").await;
+    flush_pending_powershell_stdin(task_key, stdin_state).await;
+
+    let mut attached_session = session.clone();
+
+    actix_web::rt::spawn(async move {
+        loop {
+            let chunk = match actix_web::rt::task::spawn_blocking(power_out).await {
+                Ok(Some(chunk)) => chunk,
+                _ => break,
+            };
+
+            let output = String::from_utf8_lossy(&chunk).to_string();
+            println!("[power_channels][out] {}", output);
+            send_stdout(&mut attached_session, output.as_str()).await;
+        }
+    });
+
+    true
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn attach_to_powershell_session(
+    _session: &mut Session,
+    _stdin_state: Arc<Mutex<BuildInputState>>,
+    _task_key: &str,
+) -> bool {
+    false
+}
+
 async fn attach_to_running_task(
     session: &mut Session,
     stdin_state: Arc<Mutex<BuildInputState>>,
@@ -1138,6 +1205,10 @@ async fn process_attach_action(
     {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
+    }
+
+    if attach_to_powershell_session(session, stdin_state.clone(), task_key.as_str()).await {
+        return;
     }
 
     if attach_to_running_task(session, stdin_state, task_key.as_str()).await {
@@ -1257,6 +1328,16 @@ async fn process_std_in(action: Action, stdin_state: Arc<Mutex<BuildInputState>>
         (state.task_key.clone(), state.direct_stdin_tx.clone())
     };
 
+    #[cfg(target_os = "windows")]
+    if task_key.as_deref() == Some(WINDOWS_POWERSHELL_TASK_KEY) {
+        println!("[power_channels][in] {}", input_line);
+        if power_in(input_line.clone().into_bytes()).is_err() {
+            let mut state = stdin_state.lock().await;
+            state.pending.push_front(input_line);
+        }
+        return;
+    }
+
     let Some(task_key) = task_key else {
         if let Some(tx) = direct_stdin_tx {
             if tx.try_send(input_line).is_err() {
@@ -1274,7 +1355,7 @@ async fn process_std_in(action: Action, stdin_state: Arc<Mutex<BuildInputState>>
         if tx.try_send(input_line.clone()).is_err() {
             eprintln!("STDIN send failed, buffering input.");
             let mut state = stdin_state.lock().await;
-            state.pending.push_back(input_line);
+            state.pending.push_front(input_line);
             return;
         }
 
@@ -1855,8 +1936,12 @@ async fn start_detached_action(
     };
 
     #[cfg(target_os = "windows")]
-    main_powershell();
-    return Ok("powershell running".to_string());
+    {
+        main_powershell().map_err(|err| {
+            RunTaskError::Internal(format!("Failed to start powershell session: {err}"))
+        })?;
+        return Ok(WINDOWS_POWERSHELL_TASK_KEY.to_string());
+    }
 
     #[cfg(not(target_os = "windows"))]
     {
@@ -2335,48 +2420,34 @@ async fn start_build(
 
     #[cfg(target_os = "windows")]
     if is_windows_shell_command(configured_command.as_str()) {
-        let (input_tx, mut input_rx) = mpsc::channel::<String>(100);
-        let (output_tx, mut output_rx) = mpsc::channel::<Vec<u8>>(100);
+        if let Err(err) = main_powershell() {
+            send_status(session, "FAILED").await;
+            send_stdout_for_task(
+                session,
+                task_key.as_str(),
+                format!("Failed to start powershell session: {err}\n").as_str(),
+            )
+            .await;
+            return;
+        }
 
         {
             let mut state = stdin_state.lock().await;
-            state.direct_stdin_tx = Some(input_tx.clone());
+            state.task_key = Some(WINDOWS_POWERSHELL_TASK_KEY.to_string());
+            state.direct_stdin_tx = None;
         }
 
-        flush_pending_stdin(task_key.as_str(), stdin_state.clone()).await;
-
-        let (ps_input_tx, ps_input_rx) = std_mpsc::channel::<Vec<u8>>();
-        let (ps_output_tx, ps_output_rx) = std_mpsc::channel::<Vec<u8>>();
-
-        std::thread::spawn(move || {
-            while let Some(data) = input_rx.blocking_recv() {
-                let mapped = normalize_windows_stdin(data.as_str());
-                debug_log_windows_stdin_bytes(mapped.as_str());
-
-                if ps_input_tx.send(mapped.into_bytes()).is_err() {
-                    break;
-                }
-            }
-        });
-
-        std::thread::spawn(move || {
-            while let Ok(bytes) = ps_output_rx.recv() {
-                if output_tx.blocking_send(bytes).is_err() {
-                    break;
-                }
-            }
-        });
-
-        std::thread::spawn(move || {
-            if let Err(err) = run_in_powershell(ps_input_rx, ps_output_tx) {
-                eprintln!("run_in_powershell failed: {err}");
-            }
-        });
+        flush_pending_powershell_stdin(WINDOWS_POWERSHELL_TASK_KEY, stdin_state.clone()).await;
 
         let mut state = TerminalScreen::new(rows as usize, cols as usize);
         let mut utf8_pending = Vec::new();
 
-        while let Some(bytes) = output_rx.recv().await {
+        loop {
+            let bytes = match actix_web::rt::task::spawn_blocking(power_out).await {
+                Ok(Some(bytes)) => bytes,
+                _ => break,
+            };
+
             utf8_pending.extend_from_slice(&bytes);
             let chunk = decode_utf8_chunk(&mut utf8_pending);
 
@@ -2384,6 +2455,7 @@ async fn start_build(
                 continue;
             }
 
+            println!("[power_channels][out] {}", chunk);
             append_task_history(task_key.as_str(), chunk.as_str()).await;
             state.feed(chunk.as_str());
 
@@ -2395,7 +2467,7 @@ async fn start_build(
         send_status(session, "SUCCESS").await;
 
         let mut state = stdin_state.lock().await;
-        if state.task_key.as_deref() == Some(task_key.as_str()) {
+        if state.task_key.as_deref() == Some(WINDOWS_POWERSHELL_TASK_KEY) {
             state.task_key = None;
             state.pending.clear();
         }
