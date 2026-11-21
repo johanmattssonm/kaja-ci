@@ -835,6 +835,34 @@ mod tests {
     }
 
     #[test]
+    fn terminal_payload_uses_screen_action_for_cr_progress_updates() {
+        let mut screen = TerminalScreen::new(2, 80);
+        let chunk = "Downloading 61 crates, remaining bytes: 8.1MiB\r";
+        screen.feed(chunk);
+
+        let payload = build_terminal_action_payload(&screen, chunk, false).unwrap();
+        let response: ActionResponse = serde_json::from_str(payload.as_str()).unwrap();
+
+        assert_eq!(response.action, "SCREEN");
+        assert_eq!(response.cursor_row, Some(screen.cursor_row));
+        assert_eq!(response.cursor_col, Some(screen.cursor_col));
+        assert_eq!(response.stdout.unwrap(), screen.to_text());
+    }
+
+    #[test]
+    fn terminal_payload_uses_screen_action_for_ansi_cursor_controls() {
+        let mut screen = TerminalScreen::new(2, 80);
+        let chunk = "\u{1b}[112X\u{1b}[112C";
+        screen.feed(chunk);
+
+        let payload = build_terminal_action_payload(&screen, chunk, false).unwrap();
+        let response: ActionResponse = serde_json::from_str(payload.as_str()).unwrap();
+
+        assert_eq!(response.action, "SCREEN");
+        assert_eq!(response.stdout.unwrap(), screen.to_text());
+    }
+
+    #[test]
     fn utf8_decoder_handles_split_multibyte_sequences() {
         let mut pending = vec![0xC3];
         assert_eq!(decode_utf8_chunk(&mut pending), "");
@@ -2385,12 +2413,26 @@ fn broadcast_task_status(stdout_tx: &broadcast::Sender<String>, status: &str) {
     }
 }
 
+fn chunk_needs_screen_payload(chunk: &str) -> bool {
+    if chunk.contains('\r') {
+        return true;
+    }
+
+    // Normal-screen terminal UI updates (e.g. cargo progress) often use ANSI
+    // cursor/erase controls that the frontend doesn't interpret in STDOUT mode.
+    // Switch to SCREEN for those chunks so users still see live progress.
+    chunk.contains("\u{1b}[")
+}
+
 fn build_terminal_action_payload(
     state: &TerminalScreen,
     chunk: &str,
     force_screen: bool,
 ) -> Option<String> {
-    let action = if force_screen || state.in_alternate_screen() {
+    let needs_screen =
+        force_screen || state.in_alternate_screen() || chunk_needs_screen_payload(chunk);
+
+    let action = if needs_screen {
         ActionResponse {
             stdout: Some(state.to_text()),
             action: "SCREEN".to_string(),
