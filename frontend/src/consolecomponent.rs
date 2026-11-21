@@ -1318,6 +1318,14 @@ fn setup_stdin_handler(id: &str, input_tx: mpsc::UnboundedSender<String>) {
     click_focus.forget();
 }
 
+fn normalize_power_cursor_col(action: &str, cursor_col: Option<usize>) -> Option<usize> {
+    if action == "POWER_AUTO_COMPLETE" {
+        return Some(cursor_col.unwrap_or(0).max(1));
+    }
+
+    cursor_col
+}
+
 fn process_build_output(component_id: &str, chunk: String) {
     let output_id = format!("{}-output", component_id);
 
@@ -1371,9 +1379,10 @@ fn process_build_output(component_id: &str, chunk: String) {
                 return;
             };
 
+            let cursor_col = normalize_power_cursor_col(resp.action.as_str(), resp.cursor_col);
             let rendered = {
                 let mut context = component.borrow_mut();
-                color::append_ansi_chunk(&mut context.ansi_render_state, &stdout, resp.cursor_col)
+                color::append_ansi_chunk(&mut context.ansi_render_state, &stdout, cursor_col)
             };
 
             element.set_inner_html(&rendered);
@@ -1459,7 +1468,7 @@ fn handle_status(component_id: &str, line: ActionResponse) {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_pasted_terminal_input, single_char_key};
+    use super::{normalize_pasted_terminal_input, normalize_power_cursor_col, single_char_key};
 
     #[test]
     fn single_char_key_accepts_ascii_character() {
@@ -1495,5 +1504,30 @@ mod tests {
             normalize_pasted_terminal_input("hello\tworld"),
             "hello\tworld"
         );
+    }
+
+    #[test]
+    fn power_autocomplete_cursor_col_is_never_zero() {
+        assert_eq!(
+            normalize_power_cursor_col("POWER_AUTO_COMPLETE", Some(0)),
+            Some(1)
+        );
+        assert_eq!(
+            normalize_power_cursor_col("POWER_AUTO_COMPLETE", None),
+            Some(1)
+        );
+        assert_eq!(
+            normalize_power_cursor_col("POWER_AUTO_COMPLETE", Some(8)),
+            Some(8)
+        );
+    }
+
+    #[test]
+    fn non_autocomplete_cursor_col_is_unchanged() {
+        assert_eq!(
+            normalize_power_cursor_col("POWER_SINGLE_LINE", Some(0)),
+            Some(0)
+        );
+        assert_eq!(normalize_power_cursor_col("STDOUT", None), None);
     }
 }

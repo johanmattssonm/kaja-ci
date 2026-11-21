@@ -95,10 +95,18 @@ fn render_line_with_caret(cells: &[StyledCell], cursor_col: usize) -> String {
     let mut out = String::new();
     out.push_str(&render_cells(&cells[..cursor_col]));
     out.push_str(r#"<span class="terminal-caret">"#);
-    out.push_str(&render_cell(&cells[cursor_col]));
+    out.push_str(&render_cell_in_caret(&cells[cursor_col]));
     out.push_str("</span>");
     out.push_str(&render_cells(&cells[cursor_col + 1..]));
     out
+}
+
+fn render_cell_in_caret(cell: &StyledCell) -> String {
+    if cell.text == " " {
+        return render_styled_text("\u{00A0}", &cell.style);
+    }
+
+    render_cell(cell)
 }
 
 fn ansi_to_html_streaming(input: &str, state: &mut AnsiRenderState) {
@@ -453,7 +461,11 @@ pub fn render_terminal_screen_with_cursor(
 
         out.push_str(&render_screen_line_with_shortcuts(&before));
         out.push_str(r#"<span class="terminal-caret">"#);
-        out.push_str(&escape_html(&cur.to_string()));
+        if cur == ' ' {
+            out.push_str("&nbsp;");
+        } else {
+            out.push_str(&escape_html(&cur.to_string()));
+        }
         out.push_str("</span>");
         out.push_str(&render_screen_line_with_shortcuts(&after));
     }
@@ -1072,5 +1084,25 @@ mod tests {
     fn caret_sequences_inside_words_are_not_forced_to_inverse() {
         let rendered = render_terminal_screen("token^Xvalue");
         assert!(!rendered.contains("terminal-inverse"));
+    }
+
+    #[test]
+    fn caret_preserves_visible_space_after_prompt_in_streaming_mode() {
+        let mut state = AnsiRenderState::default();
+        ansi_to_html_streaming("PS C:\\repo> cd", &mut state);
+
+        let out = render_line_with_caret(&state.current_line_cells, 11);
+        assert!(out.contains("<span class=\"terminal-caret\">"));
+        assert!(out.contains('\u{00A0}'));
+        assert!(out.contains("&gt;"));
+        assert!(out.ends_with("cd"));
+    }
+
+    #[test]
+    fn caret_preserves_visible_space_after_prompt_in_screen_mode() {
+        let out = render_terminal_screen_with_cursor("PS C:\\repo> cd", 0, 11);
+        assert!(out.contains("<span class=\"terminal-caret\">&nbsp;</span>"));
+        assert!(out.contains("&gt;"));
+        assert!(out.ends_with("cd"));
     }
 }
