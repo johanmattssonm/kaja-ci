@@ -1380,9 +1380,15 @@ fn process_build_output(component_id: &str, chunk: String) {
             };
 
             let cursor_col = normalize_power_cursor_col(resp.action.as_str(), resp.cursor_col);
+            let clear_to_eol_after_chunk = resp.action == "POWER_AUTO_COMPLETE";
             let rendered = {
                 let mut context = component.borrow_mut();
-                color::append_ansi_chunk(&mut context.ansi_render_state, &stdout, cursor_col)
+                color::append_ansi_chunk_with_options(
+                    &mut context.ansi_render_state,
+                    &stdout,
+                    cursor_col,
+                    clear_to_eol_after_chunk,
+                )
             };
 
             element.set_inner_html(&rendered);

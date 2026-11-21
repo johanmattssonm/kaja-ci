@@ -31,6 +31,15 @@ pub fn append_ansi_chunk(
     chunk: &str,
     cursor_col: Option<usize>,
 ) -> String {
+    append_ansi_chunk_with_options(render_state, chunk, cursor_col, false)
+}
+
+pub fn append_ansi_chunk_with_options(
+    render_state: &mut Option<AnsiRenderState>,
+    chunk: &str,
+    cursor_col: Option<usize>,
+    clear_to_eol_after_chunk: bool,
+) -> String {
     let state = render_state.get_or_insert_with(AnsiRenderState::default);
     let mut input = String::new();
     input.push_str(&state.pending_escape);
@@ -38,6 +47,10 @@ pub fn append_ansi_chunk(
     state.pending_escape.clear();
 
     ansi_to_html_streaming(&input, state);
+
+    if clear_to_eol_after_chunk {
+        state.current_line_cells.truncate(state.cursor_col);
+    }
 
     if let Some(col) = cursor_col {
         state.cursor_col = col;
@@ -1127,5 +1140,24 @@ mod tests {
         assert!(out.contains("<span class=\"terminal-caret\">&nbsp;</span>"));
         assert!(out.contains("&gt;"));
         assert!(out.ends_with("cd"));
+    }
+
+    #[test]
+    fn optional_clear_to_eol_removes_stale_tail_after_rewrite() {
+        let mut state = None;
+
+        append_ansi_chunk(
+            &mut state,
+            "PS C:\\repo> .\\ssh-login.ps1 -s .\\.env.t11 --longtail",
+            None,
+        );
+        let out = append_ansi_chunk_with_options(
+            &mut state,
+            "\u{1b}[1;12H.\\ssh-login.ps1 -s .\\.env.t11",
+            None,
+            true,
+        );
+
+        assert_eq!(out, "PS C:\\repo&gt;.\\ssh-login.ps1 -s .\\.env.t11");
     }
 }
