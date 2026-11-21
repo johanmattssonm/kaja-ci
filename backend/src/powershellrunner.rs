@@ -68,6 +68,24 @@ pub fn main_powershell() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(windows)]
+use windows_sys::Win32::System::Environment::ExpandEnvironmentStringsW;
+
+#[cfg(windows)]
+fn expand_env(s: &str) -> String {
+    let input: Vec<u16> = s.encode_utf16().chain([0]).collect();
+
+    unsafe {
+        let len = ExpandEnvironmentStringsW(input.as_ptr(), std::ptr::null_mut(), 0);
+        let mut output = vec![0u16; len as usize];
+
+        ExpandEnvironmentStringsW(input.as_ptr(), output.as_mut_ptr(), len);
+
+        String::from_utf16_lossy(&output[..len as usize - 1])
+    }
+}
+
+#[cfg(windows)]
 pub fn run_in_powershell(
     input_rx: mpsc::Receiver<Vec<u8>>,
     output_tx: mpsc::Sender<Vec<u8>>,
@@ -89,6 +107,7 @@ pub fn run_in_powershell(
         "Remove-Module PSReadLine -ErrorAction SilentlyContinue",
     ]);
     cmd.cwd(resolve_powershell_cwd());
+    cmd.env("PATH", expand_env(&std::env::var("PATH")?));
 
     let mut child = pair.slave.spawn_command(cmd)?;
 
@@ -213,6 +232,16 @@ pub fn run_in_powershell(
 
     eprintln!("[run_in_powershell] exiting");
     Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn run_in_powershell(
+    _input_rx: mpsc::Receiver<Vec<u8>>,
+    _output_tx: mpsc::Sender<Vec<u8>>,
+) -> anyhow::Result<()> {
+    Err(anyhow::anyhow!(
+        "PowerShell runner is only supported on Windows"
+    ))
 }
 
 fn resolve_powershell_cwd() -> PathBuf {

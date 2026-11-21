@@ -22,3 +22,4 @@ git2 = { version = "0.20", features = ["vendored-libgit2", "vendored-openssl"] }
 futures-util = "0.3"
 anyhow = "1.0.104"
 crossterm = "0.29.0"
+windows-sys = { version = "0.61.2", features = ["Win32_System_Environment"] }
