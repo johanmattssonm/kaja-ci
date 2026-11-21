@@ -1262,6 +1262,47 @@ async fn send_stdout(session: &mut Session, line: &str) {
     }
 }
 
+fn is_power_autocomplete_chunk(chunk: &str) -> bool {
+    let bytes = chunk.as_bytes();
+
+    if bytes.windows(6).any(|w| w == b"\x1b[?25l") || bytes.windows(6).any(|w| w == b"\x1b[?25h") {
+        return true;
+    }
+
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == 0x1b && bytes[i + 1] == b'[' {
+            let mut j = i + 2;
+
+            while j < bytes.len() {
+                let b = bytes[j];
+                if (0x40..=0x7e).contains(&b) {
+                    break;
+                }
+                j += 1;
+            }
+
+            if j < bytes.len() {
+                let final_byte = bytes[j];
+                let params = &bytes[i + 2..j];
+
+                if (final_byte == b'H' || final_byte == b'f') && params.contains(&b';') {
+                    return true;
+                }
+
+                i = j + 1;
+                continue;
+            }
+
+            break;
+        }
+
+        i += 1;
+    }
+
+    false
+}
+
 async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &str) {
     let action = if state.in_alternate_screen() {
         ActionResponse {
@@ -1272,11 +1313,15 @@ async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &s
             cursor_col: Some(state.cursor_col),
         }
     } else {
-        println!("\"{chunk}\" | hex: {:02X?}", chunk.as_bytes());
+        let action_name = if is_power_autocomplete_chunk(chunk) {
+            "POWER_AUTO_COMPLETE"
+        } else {
+            "POWER_SINGLE_LINE"
+        };
 
         ActionResponse {
             stdout: Some(chunk.to_string()),
-            action: "POWER_SINGLE_LINE".to_string(),
+            action: action_name.to_string(),
             status: None,
             cursor_row: None,
             cursor_col: Some(state.cursor_col),

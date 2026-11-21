@@ -1121,9 +1121,13 @@ fn normalize_pasted_terminal_input(input: &str) -> String {
     out
 }
 
-fn send_stdin(stdin: String, input_tx: &mpsc::UnboundedSender<String>) {
+fn send_stdin_with_action(
+    action_name: &str,
+    stdin: String,
+    input_tx: &mpsc::UnboundedSender<String>,
+) {
     let action = Action {
-        action: "STDIN".to_string(),
+        action: action_name.to_string(),
         command: None,
         folder: None,
         stdin: Some(stdin),
@@ -1140,6 +1144,10 @@ fn send_stdin(stdin: String, input_tx: &mpsc::UnboundedSender<String>) {
     if input_tx.unbounded_send(json.unwrap()).is_err() {
         gloo::console::error!("WebSocket for stdin channel is closed");
     }
+}
+
+fn send_stdin(stdin: String, input_tx: &mpsc::UnboundedSender<String>) {
+    send_stdin_with_action("STDIN", stdin, input_tx);
 }
 
 fn handle_copy_shortcut(event: &web_sys::KeyboardEvent) -> bool {
@@ -1277,7 +1285,12 @@ fn setup_stdin_handler(id: &str, input_tx: mpsc::UnboundedSender<String>) {
         };
 
         event.prevent_default();
-        send_stdin(stdin, &output_tx);
+
+        if stdin == "\t" {
+            send_stdin_with_action("POWER_AUTO_COMPLETE", stdin, &output_tx);
+        } else {
+            send_stdin(stdin, &output_tx);
+        }
     });
 
     if output
@@ -1350,7 +1363,7 @@ fn process_build_output(component_id: &str, chunk: String) {
             return;
         }
 
-        if resp.action == "POWER_SINGLE_LINE" {
+        if resp.action == "POWER_SINGLE_LINE" || resp.action == "POWER_AUTO_COMPLETE" {
             element.set_class_name("terminal-output terminal-mono");
 
             let Some(component) = ConsoleComponent::get_component(component_id) else {

@@ -146,6 +146,7 @@ fn ansi_to_html_streaming(input: &str, state: &mut AnsiRenderState) {
                     b'D' => apply_cursor_left(params, state),
                     b'C' => apply_cursor_right(params, state),
                     b'G' => apply_cursor_horizontal_absolute(params, state),
+                    b'H' | b'f' => apply_cursor_position(params, state),
                     b'@' => apply_insert_chars(params, state),
                     b'P' => apply_delete_chars(params, state),
                     b'h' => apply_mode_set(params, state, true),
@@ -813,6 +814,27 @@ fn apply_cursor_horizontal_absolute(params: &str, state: &mut AnsiRenderState) {
     state.cursor_col = col.min(state.current_line_cells.len());
 }
 
+fn apply_cursor_position(params: &str, state: &mut AnsiRenderState) {
+    // CUP/HVP (Cursor Position): ESC [ <row> ; <col> H/f
+    // For this single-line renderer, only the horizontal position is relevant.
+    let mut split = params.split(';');
+    let _row = split.next();
+    let col_raw = split.next().unwrap_or("1");
+
+    let col_1_based = if col_raw.is_empty() {
+        1
+    } else {
+        col_raw
+            .parse::<usize>()
+            .ok()
+            .filter(|n| *n > 0)
+            .unwrap_or(1)
+    };
+
+    let col = col_1_based.saturating_sub(1);
+    state.cursor_col = col.min(state.current_line_cells.len());
+}
+
 fn apply_insert_chars(params: &str, state: &mut AnsiRenderState) {
     let n = parse_cursor_n(params);
 
@@ -949,6 +971,17 @@ mod tests {
         let mut state = AnsiRenderState::default();
         ansi_to_html_streaming("PS C:\\repo> ls\u{1b}[13Gls -h", &mut state);
         assert_eq!(render_buffer(&state), "PS C:\\repo&gt; ls -h");
+    }
+
+    #[test]
+    fn csi_cursor_position_rewrites_from_column() {
+        let mut state = AnsiRenderState::default();
+        ansi_to_html_streaming("PS C:\\Users\\johan\\test> xy", &mut state);
+        ansi_to_html_streaming("\u{1b}[1;25Hcd .\\.git", &mut state);
+        assert_eq!(
+            render_buffer(&state),
+            "PS C:\\Users\\johan\\test&gt; cd .\\.git"
+        );
     }
 
     #[test]
