@@ -1047,6 +1047,29 @@ mod tests {
     }
 
     #[test]
+    fn powershell_single_line_finished_output_keeps_ansi_color() {
+        let mut state = AnsiRenderState::default();
+
+        let sample = concat!(
+            "\r\n",
+            "\u{1b}[92m\u{1b}[1m    Finished\u{1b}[m ",
+            "\u{1b}]8;id=4388-1;https://doc.rust-lang.org/cargo/reference/profiles.html#default-profiles\u{1b}\\",
+            "`dev` profile [unoptimized + debuginfo]",
+            "\u{1b}]8;;\u{1b}\\",
+            " target(s) in 3.72s\u{1b}[K"
+        );
+
+        ansi_to_html_streaming(sample, &mut state);
+        let out = render_buffer(&state);
+
+        assert!(out.contains("Finished"));
+        assert!(out.contains("terminal-fg-bright-green"));
+        assert!(out.contains("terminal-bold"));
+        assert!(out.contains("`dev` profile [unoptimized + debuginfo]"));
+        assert!(!out.contains("\u{1b}[92m"));
+    }
+
+    #[test]
     fn contiguous_text_with_same_sgr_style_is_grouped_into_one_span() {
         let mut state = AnsiRenderState::default();
         ansi_to_html_streaming("\u{1b}[31mabc\u{1b}[0m", &mut state);

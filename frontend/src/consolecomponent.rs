@@ -1361,9 +1361,9 @@ fn process_build_output(component_id: &str, chunk: String) {
             };
 
             if resp.action == "SCREEN" {
-                element.set_class_name("terminal-output terminal-mono terminal-fullscreen");
+                element.set_class_name("terminal-output terminal-fullscreen");
             } else {
-                element.set_class_name("terminal-output terminal-mono");
+                element.set_class_name("terminal-output");
             }
 
             element.set_inner_html(&rendered);
@@ -1372,7 +1372,7 @@ fn process_build_output(component_id: &str, chunk: String) {
         }
 
         if resp.action == "POWER_SINGLE_LINE" || resp.action == "POWER_AUTO_COMPLETE" {
-            element.set_class_name("terminal-output terminal-mono");
+            element.set_class_name("terminal-output");
 
             let Some(component) = ConsoleComponent::get_component(component_id) else {
                 gloo::console::error!("No console component found for output.", component_id);

@@ -2,6 +2,7 @@ use crate::runner::TERMINAL_PTY_COLS;
 use crate::runner::TERMINAL_PTY_ROWS;
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use std::{
+    env,
     io::{Read, Write},
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, mpsc},
@@ -98,13 +99,13 @@ pub fn run_in_powershell(
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
     cmd.args([
         "-NoLogo",
         "-NoProfile",
         "-NoExit",
         "-Command",
-        "Remove-Module PSReadLine -ErrorAction SilentlyContinue",
+        "$env:TERM='xterm-256color'; $env:COLORTERM='truecolor'; $env:CLICOLOR='1'; $env:CLICOLOR_FORCE='1'; if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) { $PSStyle.OutputRendering = 'Ansi' }; Remove-Module PSReadLine -ErrorAction SilentlyContinue",
     ]);
     cmd.cwd(resolve_powershell_cwd());
     cmd.env("PATH", expand_env(&std::env::var("PATH")?));
@@ -146,6 +147,7 @@ pub fn run_in_powershell(
                     }
 
                     if !sanitized_out.is_empty() {
+                        debug_dump_stdout_chunk(&sanitized_out);
                         if output_tx.send(sanitized_out).is_err() {
                             eprintln!("[pty->main] output receiver dropped");
                             break;
@@ -242,6 +244,47 @@ pub fn run_in_powershell(
     Err(anyhow::anyhow!(
         "PowerShell runner is only supported on Windows"
     ))
+}
+
+fn resolve_windows_powershell_exe() -> String {
+    // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
+    // for downstream renderers than legacy Windows PowerShell 5.1.
+    let mut candidates = Vec::<PathBuf>::new();
+
+    for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Ok(base) = env::var(key) {
+            let trimmed = base.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let root = PathBuf::from(trimmed).join("PowerShell");
+            candidates.push(root.join("7").join("pwsh.exe"));
+            candidates.push(root.join("7-preview").join("pwsh.exe"));
+        }
+    }
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+
+    if let Ok(system_root) = env::var("SystemRoot") {
+        let trimmed = system_root.trim();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
 }
 
 fn resolve_powershell_cwd() -> PathBuf {
@@ -441,6 +484,18 @@ fn strip_cpr_queries(input: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
     }
 
     (out, cpr_count, Vec::new())
+}
+
+fn debug_dump_stdout_chunk(bytes: &[u8]) {
+    let as_string = String::from_utf8_lossy(bytes);
+    let hex = bytes
+        .iter()
+        .map(|b| format!("{:02X}", b))
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    eprintln!("[powershell stdout string] {as_string}");
+    eprintln!("[powershell stdout hex] {hex}");
 }
 
 fn sanitize_cpr_sequences(input: &[u8], max_rows: u16, max_cols: u16) -> Vec<u8> {

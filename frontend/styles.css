@@ -419,92 +419,55 @@ tbody tr:last-child td {
     font-weight: 700;
 }
 
-.terminal-mono .terminal-fg-black,
-.terminal-mono .terminal-fg-red,
-.terminal-mono .terminal-fg-green,
-.terminal-mono .terminal-fg-yellow,
-.terminal-mono .terminal-fg-blue,
-.terminal-mono .terminal-fg-magenta,
-.terminal-mono .terminal-fg-cyan,
-.terminal-mono .terminal-fg-white,
-.terminal-mono .terminal-fg-bright-black,
-.terminal-mono .terminal-fg-bright-red,
-.terminal-mono .terminal-fg-bright-green,
-.terminal-mono .terminal-fg-bright-yellow,
-.terminal-mono .terminal-fg-bright-blue,
-.terminal-mono .terminal-fg-bright-magenta,
-.terminal-mono .terminal-fg-bright-cyan,
-.terminal-mono .terminal-fg-bright-white {
-    color: inherit;
-}
 
-.terminal-mono .terminal-bg-black,
-.terminal-mono .terminal-bg-red,
-.terminal-mono .terminal-bg-green,
-.terminal-mono .terminal-bg-yellow,
-.terminal-mono .terminal-bg-blue,
-.terminal-mono .terminal-bg-magenta,
-.terminal-mono .terminal-bg-cyan,
-.terminal-mono .terminal-bg-white,
-.terminal-mono .terminal-bg-bright-black,
-.terminal-mono .terminal-bg-bright-red,
-.terminal-mono .terminal-bg-bright-green,
-.terminal-mono .terminal-bg-bright-yellow,
-.terminal-mono .terminal-bg-bright-blue,
-.terminal-mono .terminal-bg-bright-magenta,
-.terminal-mono .terminal-bg-bright-cyan,
-.terminal-mono .terminal-bg-bright-white {
-    background: transparent;
-    color: inherit;
-}
 
-.terminal-fg-black {
+.terminal-output .terminal-span.terminal-fg-black {
     color: #0b0b0b;
 }
-.terminal-fg-red {
+.terminal-output .terminal-span.terminal-fg-red {
     color: #ff7b72;
 }
-.terminal-fg-green {
+.terminal-output .terminal-span.terminal-fg-green {
     color: #3fb950;
 }
-.terminal-fg-yellow {
+.terminal-output .terminal-span.terminal-fg-yellow {
     color: #d29922;
 }
-.terminal-fg-blue {
+.terminal-output .terminal-span.terminal-fg-blue {
     color: #79c0ff;
 }
-.terminal-fg-magenta {
+.terminal-output .terminal-span.terminal-fg-magenta {
     color: #bc8cff;
 }
-.terminal-fg-cyan {
+.terminal-output .terminal-span.terminal-fg-cyan {
     color: #76e3ea;
 }
-.terminal-fg-white {
+.terminal-output .terminal-span.terminal-fg-white {
     color: #f0f6fc;
 }
 
-.terminal-fg-bright-black {
+.terminal-output .terminal-span.terminal-fg-bright-black {
     color: #8b949e;
 }
-.terminal-fg-bright-red {
+.terminal-output .terminal-span.terminal-fg-bright-red {
     color: #ffa198;
 }
-.terminal-fg-bright-green {
+.terminal-output .terminal-span.terminal-fg-bright-green {
     color: #56d364;
 }
-.terminal-fg-bright-yellow {
+.terminal-output .terminal-span.terminal-fg-bright-yellow {
     color: #e3b341;
 }
-.terminal-fg-bright-blue {
+.terminal-output .terminal-span.terminal-fg-bright-blue {
     color: #a5d6ff;
 }
-.terminal-fg-bright-magenta {
+.terminal-output .terminal-span.terminal-fg-bright-magenta {
     color: #d2a8ff;
 }
-.terminal-fg-bright-cyan {
+.terminal-output .terminal-span.terminal-fg-bright-cyan {
     color: #8be9fd;
 }
-.terminal-fg-bright-white {
+.terminal-output .terminal-span.terminal-fg-bright-white {
     color: #ffffff;
 }
 
