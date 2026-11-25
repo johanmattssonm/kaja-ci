@@ -2170,6 +2170,72 @@ async fn persist_detached_start_failure(
     );
 }
 
+#[cfg(not(target_os = "windows"))]
+async fn handle_detached_task_key_start_error(
+    requested_task_key: &str,
+    action_name: &str,
+    project_folder: &str,
+    raw_history_file_name: Option<String>,
+    child: Arc<StdRwLock<Box<dyn Child + Send + Sync>>>,
+    err: String,
+) -> RunTaskError {
+    if let Ok(mut process) = child.write() {
+        let _ = process.kill();
+    }
+
+    let message = format!("{err}\n");
+    persist_detached_start_failure(
+        requested_task_key,
+        action_name,
+        project_folder,
+        raw_history_file_name,
+        message.as_str(),
+    )
+    .await;
+
+    RunTaskError::Internal(err)
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn start_detached_task_with_requested_key(
+    requested_task_key: &str,
+    action_name: &str,
+    project_folder: &str,
+    raw_history_file_name: Option<String>,
+    child: Arc<StdRwLock<Box<dyn Child + Send + Sync>>>,
+    input_tx: mpsc::Sender<String>,
+    stdout_tx: broadcast::Sender<String>,
+    last_activity: Arc<AtomicU64>,
+) -> Result<String, RunTaskError> {
+    let mut app = APP_DATA.write().await;
+
+    let task_key = app.start_task(
+        Some(action_name.to_string()),
+        Some(project_folder.to_string()),
+        Some(requested_task_key.to_string()),
+        raw_history_file_name.clone(),
+        child.clone(),
+        input_tx,
+        stdout_tx,
+        last_activity,
+    );
+
+    drop(app);
+
+    match task_key {
+        Ok(task_key) => Ok(task_key),
+        Err(err) => Err(handle_detached_task_key_start_error(
+            requested_task_key,
+            action_name,
+            project_folder,
+            raw_history_file_name,
+            child,
+            err,
+        )
+        .await),
+    }
+}
+
 async fn start_detached_action(
     action_name: &str,
     project_folder: String,
@@ -2343,39 +2409,17 @@ async fn start_detached_action_nix(
     let child = Arc::new(StdRwLock::new(child));
     let last_activity = Arc::new(AtomicU64::new(now_unix_seconds()));
 
-    let task_key = {
-        let mut app = APP_DATA.write().await;
-
-        match app.start_task(
-            Some(action_name.to_string()),
-            Some(project_folder.to_string()),
-            Some(requested_task_key.to_string()),
-            raw_history_file_name.clone(),
-            child.clone(),
-            input_tx,
-            stdout_tx.clone(),
-            last_activity.clone(),
-        ) {
-            Ok(task_key) => task_key,
-            Err(err) => {
-                if let Ok(mut process) = child.write() {
-                    let _ = process.kill();
-                }
-
-                let message = format!("{err}\n");
-                persist_detached_start_failure(
-                    requested_task_key,
-                    action_name,
-                    project_folder,
-                    raw_history_file_name.clone(),
-                    message.as_str(),
-                )
-                .await;
-
-                return Err(RunTaskError::Internal(err));
-            }
-        }
-    };
+    let task_key = start_detached_task_with_requested_key(
+        requested_task_key,
+        action_name,
+        project_folder,
+        raw_history_file_name.clone(),
+        child.clone(),
+        input_tx,
+        stdout_tx.clone(),
+        last_activity.clone(),
+    )
+    .await?;
 
     broadcast_task_status(&stdout_tx, "RUNNING");
     broadcast_task_stdout(
