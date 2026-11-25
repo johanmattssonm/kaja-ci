@@ -5,6 +5,8 @@ use crate::runner::{RunGetParams, RunTaskError, start_run_task};
 
 #[actix_web::get("/run")]
 pub async fn run(params: web::Query<RunGetParams>) -> impl Responder {
+    println!("/run {0}", params.task_key);
+
     let task = start_run_task(
         params.project.clone(),
         params.task_key.clone(),
