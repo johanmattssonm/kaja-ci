@@ -2042,7 +2042,11 @@ async fn start_detached_action(
 
     #[cfg(target_os = "windows")]
     {
-        main_powershell().map_err(|err| {
+        let Some(configured_command) = resolve_action_command(&action) else {
+            return Err(RunTaskError::NoCommandConfigured(action_name.clone()));
+        };
+
+        main_powershell(configured_command.as_str(), project_folder.as_str()).map_err(|err| {
             RunTaskError::Internal(format!("Failed to start powershell session: {err}"))
         })?;
         return Ok(WINDOWS_POWERSHELL_TASK_KEY.to_string());
@@ -2539,7 +2543,18 @@ async fn start_build(
 
     #[cfg(target_os = "windows")]
     if is_windows_shell_command(configured_command.as_str()) {
-        if let Err(err) = main_powershell() {
+        let Some(folder) = action.folder.as_deref() else {
+            send_status(session, "FAILED").await;
+            send_stdout_for_task(
+                session,
+                task_key.as_str(),
+                "Action is missing a project folder.\n",
+            )
+            .await;
+            return;
+        };
+
+        if let Err(err) = main_powershell(configured_command.as_str(), folder) {
             send_status(session, "FAILED").await;
             send_stdout_for_task(
                 session,

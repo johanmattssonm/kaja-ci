@@ -55,13 +55,16 @@ pub fn power_out() -> Option<Vec<u8>> {
     rx.recv().ok()
 }
 
-pub fn main_powershell() -> anyhow::Result<()> {
+pub fn main_powershell(command: &str, folder: &str) -> anyhow::Result<()> {
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
     store_power_channels(input_tx, output_rx);
 
+    let command = command.to_string();
+    let folder = folder.to_string();
+
     thread::spawn(move || {
-        if let Err(err) = run_in_powershell(input_rx, output_tx) {
+        if let Err(err) = run_in_powershell(input_rx, output_tx, &command, &folder) {
             eprintln!("[main_powershell] run_in_powershell error: {err}");
         }
     });
@@ -90,6 +93,8 @@ fn expand_env(s: &str) -> String {
 pub fn run_in_powershell(
     input_rx: mpsc::Receiver<Vec<u8>>,
     output_tx: mpsc::Sender<Vec<u8>>,
+    command: &str,
+    folder: &str,
 ) -> anyhow::Result<()> {
     let pty = native_pty_system();
     let pair = pty.openpty(PtySize {
@@ -100,14 +105,24 @@ pub fn run_in_powershell(
     })?;
 
     let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
+
     cmd.args([
         "-NoLogo",
         "-NoProfile",
         "-NoExit",
         "-Command",
-        "$env:TERM='xterm-256color'; $env:COLORTERM='truecolor'; $env:CLICOLOR='1'; $env:CLICOLOR_FORCE='1'; if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) { $PSStyle.OutputRendering = 'Ansi' }; Remove-Module PSReadLine -ErrorAction SilentlyContinue",
+        format!(
+            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
+        )
+        .as_str(),
     ]);
-    cmd.cwd(resolve_powershell_cwd());
+
+    cmd.cwd(folder);
+
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("CLICOLOR", "1");
+    cmd.env("CLICOLOR_FORCE", "1");
     cmd.env("PATH", expand_env(&std::env::var("PATH")?));
 
     let mut child = pair.slave.spawn_command(cmd)?;
@@ -285,31 +300,6 @@ fn resolve_windows_powershell_exe() -> String {
     }
 
     r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
-}
-
-fn resolve_powershell_cwd() -> PathBuf {
-    let current = std::env::current_dir().unwrap_or_else(|_| PathBuf::from(r"C:\"));
-
-    let src_tauri_in_current = current.join("src-tauri");
-    if src_tauri_in_current.is_dir() {
-        return src_tauri_in_current;
-    }
-
-    if current
-        .file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("backend"))
-    {
-        let sibling = current
-            .parent()
-            .map(|p| p.join("src-tauri"))
-            .unwrap_or_else(|| current.clone());
-        if sibling.is_dir() {
-            return sibling;
-        }
-    }
-
-    current
 }
 
 fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {
