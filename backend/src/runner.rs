@@ -2304,6 +2304,7 @@ async fn start_detached_action_powershell(
     println!("start_detached_action_powershell {action_name}");
 
     let Some(configured_command) = resolve_action_command(action) else {
+        println!("No command in start_detached_action_powershell");
         return Err(RunTaskError::NoCommandConfigured(action_name.to_string()));
     };
 

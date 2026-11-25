@@ -5,24 +5,30 @@ use crate::runner::{RunGetParams, RunTaskError, start_run_task};
 
 #[actix_web::get("/run")]
 pub async fn run(params: web::Query<RunGetParams>) -> impl Responder {
-    match start_run_task(
+    let task = start_run_task(
         params.project.clone(),
         params.task_key.clone(),
         params.command.clone(),
         None,
     )
-    .await
-    {
-        Ok(task_key) => HttpResponse::Ok().json(serde_json::json!({
-            "ok": true,
-            "task": task_key
-        })),
+    .await;
+
+    match task {
+        Ok(task_key) => {
+            println!("running {task_key}");
+            HttpResponse::Ok().json(serde_json::json!({
+                "ok": true,
+                "task": task_key
+            }))
+        }
         Err(err) => {
             let message = err.to_string();
             let running_task = match &err {
                 RunTaskError::AlreadyRunning(task_key) => Some(task_key.clone()),
                 _ => None,
             };
+
+            println!("failed running because {message}");
 
             let mut status = match err {
                 RunTaskError::AlreadyRunning(_) => HttpResponse::Conflict(),

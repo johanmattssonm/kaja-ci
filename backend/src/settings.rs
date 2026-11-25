@@ -273,6 +273,7 @@ fn load_settings_for_ui(project_path: &std::path::Path) -> BuildCommands {
     if let Some(command) = commands.get("clean") {
         settings.clean = Some(command.clone());
     }
+
     if let Some(command) = commands.get("terminal") {
         settings.terminal = Some(command.clone());
     }
