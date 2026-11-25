@@ -125,6 +125,8 @@ pub fn run_in_powershell(
     cmd.env("CLICOLOR_FORCE", "1");
     cmd.env("PATH", expand_env(&std::env::var("PATH")?));
 
+    println!("Running in powershell: {command}");
+
     let mut child = pair.slave.spawn_command(cmd)?;
 
     // Keep the slave handle alive for the lifetime of this function.
