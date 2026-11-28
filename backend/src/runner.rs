@@ -1659,60 +1659,6 @@ fn apply_git_http_workaround(program: &str, args: &[String]) -> Vec<String> {
     args.to_vec()
 }
 
-fn resolve_windows_powershell_exe() -> String {
-    // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
-    // for downstream renderers than legacy Windows PowerShell 5.1.
-    let mut candidates = Vec::<PathBuf>::new();
-
-    for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
-        if let Ok(base) = env::var(key) {
-            let trimmed = base.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            let root = PathBuf::from(trimmed).join("PowerShell");
-            candidates.push(root.join("7").join("pwsh.exe"));
-            candidates.push(root.join("7-preview").join("pwsh.exe"));
-        }
-    }
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return candidate.to_string_lossy().to_string();
-        }
-    }
-
-    if let Ok(system_root) = env::var("SystemRoot") {
-        let trimmed = system_root.trim();
-        if !trimmed.is_empty() {
-            let candidate = PathBuf::from(trimmed)
-                .join("System32")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe");
-            if candidate.is_file() {
-                return candidate.to_string_lossy().to_string();
-            }
-        }
-    }
-
-    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
-}
-
-fn wrap_powershell_command_with_color(command: &str) -> String {
-    format!(
-        "$env:TERM='xterm-256color'; $env:COLORTERM='truecolor'; $env:CLICOLOR='1'; $env:CLICOLOR_FORCE='1'; if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; & {{ {command} }} 2>&1"
-    )
-}
-
-fn is_windows_shell_command(command: &str) -> bool {
-    matches!(
-        command.trim().to_ascii_lowercase().as_str(),
-        "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
-    )
-}
-
 fn use_powershell_mode() -> bool {
     env::var("POWER")
         .map(|value| !value.trim().is_empty())
@@ -2134,7 +2080,6 @@ async fn persist_detached_start_failure(
     );
 }
 
-#[cfg(not(target_os = "windows"))]
 async fn handle_detached_task_key_start_error(
     requested_task_key: &str,
     action_name: &str,
@@ -2160,7 +2105,6 @@ async fn handle_detached_task_key_start_error(
     RunTaskError::Internal(err)
 }
 
-#[cfg(not(target_os = "windows"))]
 async fn start_detached_task_with_requested_key(
     requested_task_key: &str,
     action_name: &str,

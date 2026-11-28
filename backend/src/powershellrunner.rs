@@ -1,13 +1,12 @@
 use crate::runner::TERMINAL_PTY_COLS;
 use crate::runner::TERMINAL_PTY_ROWS;
-use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use std::{
     env,
-    io::{Read, Write},
+    io::Read,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock, mpsc},
     thread,
-    time::Duration,
 };
 
 struct PowerChannels {
@@ -89,13 +88,63 @@ fn expand_env(s: &str) -> String {
     }
 }
 
+fn resolve_windows_powershell_exe() -> String {
+    // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
+    // for downstream renderers than legacy Windows PowerShell 5.1.
+    let mut candidates = Vec::<PathBuf>::new();
+
+    for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Ok(base) = env::var(key) {
+            let trimmed = base.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let root = PathBuf::from(trimmed).join("PowerShell");
+            candidates.push(root.join("7").join("pwsh.exe"));
+            candidates.push(root.join("7-preview").join("pwsh.exe"));
+        }
+    }
+
+    for candidate in candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+
+    if let Ok(system_root) = env::var("SystemRoot") {
+        let trimmed = system_root.trim();
+        if !trimmed.is_empty() {
+            let candidate = PathBuf::from(trimmed)
+                .join("System32")
+                .join("WindowsPowerShell")
+                .join("v1.0")
+                .join("powershell.exe");
+            if candidate.is_file() {
+                return candidate.to_string_lossy().to_string();
+            }
+        }
+    }
+
+    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
+}
+
+pub fn is_windows_shell_command(command: &str) -> bool {
+    matches!(
+        command.trim().to_ascii_lowercase().as_str(),
+        "powershell" | "powershell.exe" | "pwsh" | "pwsh.exe"
+    )
+}
+
 pub fn run_in_powershell(
     input_rx: mpsc::Receiver<Vec<u8>>,
     output_tx: mpsc::Sender<Vec<u8>>,
     command: &str,
     folder: &str,
 ) -> anyhow::Result<()> {
-    println!("Run in PowerShell (powershellrunner)");
+    println!("[powershellrunner] run_in_powershell");
+    println!("[powershellrunner] command: {command}");
+    println!("[powershellrunner] cwd: {folder}");
 
     let pty = native_pty_system();
     let pair = pty.openpty(PtySize {
@@ -105,26 +154,34 @@ pub fn run_in_powershell(
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new(resolve_full_path_to_shell());
+    println!(
+        "[powershellrunner] PTY opened (rows={}, cols={})",
+        TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS
+    );
+
+    let shell = resolve_full_path_to_shell();
+    println!("[powershellrunner] shell: {shell}");
+
+    let mut cmd = CommandBuilder::new(shell);
 
     cmd.args([
         "-NoLogo",
         "-NoProfile",
-        "-NoExit",
+        "-NonInteractive",
+        "-ExecutionPolicy",
+        "Bypass",
         "-Command",
-        format!(
-            "$env:TERM='xterm-256color'; $env:COLORTERM='truecolor'; $env:CLICOLOR='1'; $env:CLICOLOR_FORCE='1'; if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; {command}"
-        )
-        .as_str(),
+        command,
     ]);
-
     cmd.cwd(folder);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("CLICOLOR", "1");
     cmd.env("CLICOLOR_FORCE", "1");
+    println!("[powershellrunner] spawning process");
 
     let mut child = pair.slave.spawn_command(cmd)?;
+    println!("[powershellrunner] process spawned successfully");
     let _slave = pair.slave;
 
     let mut reader = pair.master.try_clone_reader()?;
@@ -135,51 +192,75 @@ pub fn run_in_powershell(
 
         loop {
             match reader.read(&mut buf) {
-                Ok(0) => break,
+                Ok(0) => {
+                    println!("[powershellrunner] PTY EOF (read 0 bytes)");
+                    break;
+                }
                 Ok(n) => {
                     let chunk = buf[..n].to_vec();
+                    eprintln!(
+                        "[powershellrunner] PTY OUT {n} bytes: {:?}",
+                        String::from_utf8_lossy(&chunk)
+                    );
+
                     if output_tx.send(chunk).is_err() {
+                        println!(
+                            "[powershellrunner] output channel closed; stopping PTY output loop"
+                        );
                         break;
                     }
                 }
-                Err(_) => break,
+                Err(err) => {
+                    eprintln!("[powershellrunner] PTY read error: {err}");
+                    break;
+                }
             }
         }
     });
 
-    loop {
-        match input_rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(mapped) => {
-                let mapped = normalize_line_endings_for_pty(&mapped);
+    // This runner executes a single command and then exits.
+    // Keep stdin open while process runs so the PTY lifecycle matches
+    // normal terminal behavior.
+    let _ = input_rx;
 
-                if writer.write_all(&mapped).is_err() {
-                    break;
-                }
-                if writer.flush().is_err() {
-                    break;
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                break;
-            }
+    let child_status = match child.wait() {
+        Ok(status) => {
+            println!("[powershellrunner] child exited: {status}");
+            Some(status)
+        }
+        Err(err) => {
+            eprintln!("[powershellrunner] child wait failed: {err}");
+            None
+        }
+    };
+
+    drop(writer);
+
+    if pty_output_thread.join().is_err() {
+        eprintln!("[powershellrunner] PTY output thread panicked");
+    } else {
+        println!("[powershellrunner] PTY output thread finished");
+    }
+
+    if let Some(ref status) = child_status {
+        println!("[powershellrunner] child wait completed: {status}");
+    }
+
+    if let Some(ref status) = child_status {
+        if !status.success() {
+            return Err(anyhow::anyhow!(
+                "powershell child exited with status: {status}"
+            ));
         }
     }
 
-    drop(writer);
-    let _ = pty_output_thread.join();
-    let _ = child.wait();
-
+    println!("[powershellrunner] run_in_powershell: finished");
     Ok(())
 }
 
 pub fn resolve_full_path_to_shell() -> String {
-    return "/snap/bin/powershell".to_string();
-    //return resolve_powershell_windows();
+    //return "/snap/bin/powershell".to_string();
+    return resolve_powershell_windows();
 }
 
 fn resolve_powershell_windows() -> String {
