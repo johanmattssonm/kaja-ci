@@ -156,7 +156,7 @@ pub fn run_in_powershell(
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
+    let mut cmd = CommandBuilder::new(resolve_powershell_exe());
 
     cmd.args([
         "-NoLogo",
