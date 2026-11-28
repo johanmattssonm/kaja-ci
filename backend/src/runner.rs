@@ -2701,7 +2701,6 @@ async fn start_build(
             .await;
             return;
         }
-
         {
             let mut state = stdin_state.lock().await;
             state.task_key = Some(task_key.to_string());

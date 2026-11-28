@@ -263,6 +263,7 @@ fn run_in_powershell_io(
     _slave: Box<dyn SlavePty + Send>,
 ) -> anyhow::Result<bool> {
     let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
+    let output_tx_for_exit = output_tx.clone();
 
     let pty_output_thread = thread::spawn(move || {
         let mut buf = [0u8; 1024];
@@ -316,6 +317,12 @@ fn run_in_powershell_io(
             .ok()
             .and_then(|mut process| process.wait().ok());
         let ok = status.as_ref().is_some_and(|exit| exit.exit_code() == 0);
+        let exit_message = match status.as_ref() {
+            Some(exit) => format!("OK. Exited with code: {}\n", exit.exit_code()),
+            None => "OK. Exited with code: unknown\n".to_string(),
+        };
+
+        let _ = output_tx_for_exit.send(exit_message.into_bytes());
         eprintln!("[power child] exited with status: {status:?}");
         let _ = child_exit_tx.send(ok);
     });
