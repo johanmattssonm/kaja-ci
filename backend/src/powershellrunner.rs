@@ -1,46 +1,28 @@
+use crate::app::{APP_DATA, PowerChannels};
 use crate::runner::TERMINAL_PTY_COLS;
 use crate::runner::TERMINAL_PTY_ROWS;
-use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
+use crate::runner::{RunTaskError, start_detached_task_with_requested_key};
+use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
 use std::{
     env,
     io::{Read, Write},
     path::PathBuf,
-    sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, Mutex, RwLock as StdRwLock, atomic::AtomicU64, mpsc},
     thread,
     time::Duration,
 };
+use tokio::sync::{broadcast, mpsc as tokio_mpsc};
 
-struct PowerChannels {
-    input_tx: mpsc::Sender<Vec<u8>>,
-    output_rx: Arc<Mutex<mpsc::Receiver<Vec<u8>>>>,
-}
-
-fn power_channels() -> &'static Mutex<Option<PowerChannels>> {
-    static POWER_CHANNELS: OnceLock<Mutex<Option<PowerChannels>>> = OnceLock::new();
-    POWER_CHANNELS.get_or_init(|| Mutex::new(None))
-}
-
-fn store_power_channels(input_tx: mpsc::Sender<Vec<u8>>, output_rx: mpsc::Receiver<Vec<u8>>) {
-    if let Ok(mut state) = power_channels().lock() {
-        *state = Some(PowerChannels {
-            input_tx,
-            output_rx: Arc::new(Mutex::new(output_rx)),
-        });
-    }
-}
-
-pub fn power_in(input: Vec<u8>) -> anyhow::Result<()> {
+pub fn power_in(task_key: &str, input: Vec<u8>) -> anyhow::Result<()> {
     let input_tx = {
-        let state = power_channels()
-            .lock()
-            .map_err(|_| anyhow::anyhow!("power channel lock poisoned"))?;
-        let channels = state
-            .as_ref()
-            .ok_or_else(|| anyhow::anyhow!("power channels not initialized"))?;
+        let app = APP_DATA
+            .try_read()
+            .map_err(|_| anyhow::anyhow!("app lock poisoned"))?;
+        let channels = app
+            .tasks
+            .get(task_key)
+            .and_then(|task| task.power_channels.as_ref())
+            .ok_or_else(|| anyhow::anyhow!("power channels not initialized for task"))?;
         channels.input_tx.clone()
     };
 
@@ -49,31 +31,141 @@ pub fn power_in(input: Vec<u8>) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("power input receiver dropped"))
 }
 
-pub fn power_out() -> Option<Vec<u8>> {
+pub fn power_out(task_key: &str) -> Option<Vec<u8>> {
     let output_rx = {
-        let state = power_channels().lock().ok()?;
-        state.as_ref()?.output_rx.clone()
+        let app = APP_DATA.try_read().ok()?;
+        app.tasks
+            .get(task_key)
+            .and_then(|task| task.power_channels.as_ref())?
+            .output_rx
+            .clone()
     };
 
     let rx = output_rx.lock().ok()?;
     rx.recv().ok()
 }
 
-pub fn main_powershell(command: &str, folder: &str) -> anyhow::Result<()> {
+pub async fn main_powershell_for_task(
+    task_key: &str,
+    command: &str,
+    folder: &str,
+) -> anyhow::Result<()> {
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
-    store_power_channels(input_tx, output_rx);
+
+    {
+        let mut app = APP_DATA.write().await;
+        app.set_task_power_channels(
+            task_key,
+            PowerChannels {
+                input_tx,
+                output_rx: Arc::new(Mutex::new(output_rx)),
+            },
+        )
+        .map_err(|err| anyhow::anyhow!(err))?;
+    }
 
     let command = command.to_string();
     let folder = folder.to_string();
 
     thread::spawn(move || {
         if let Err(err) = run_in_powershell(input_rx, output_tx, &command, &folder) {
-            eprintln!("[main_powershell] run_in_powershell error: {err}");
+            eprintln!("[main_powershell_for_task] run_in_powershell error: {err}");
         }
     });
 
     Ok(())
+}
+
+pub async fn main_powershell_detached(
+    requested_task_key: &str,
+    action_name: &str,
+    command: &str,
+    folder: &str,
+    raw_history_file_name: Option<String>,
+) -> Result<String, RunTaskError> {
+    let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
+    let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
+
+    let mut child_cmd = CommandBuilder::new(resolve_powershell_exe());
+    child_cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-Command",
+        format!(
+            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
+        )
+        .as_str(),
+    ]);
+    child_cmd.cwd(folder);
+    child_cmd.env("TERM", "xterm-256color");
+    child_cmd.env("COLORTERM", "truecolor");
+    child_cmd.env("CLICOLOR", "1");
+    child_cmd.env("CLICOLOR_FORCE", "1");
+
+    #[cfg(windows)]
+    child_cmd.env(
+        "PATH",
+        expand_env(&std::env::var("PATH").unwrap_or_default()),
+    );
+
+    let pty = native_pty_system();
+    let pair = pty
+        .openpty(PtySize {
+            rows: TERMINAL_PTY_ROWS,
+            cols: TERMINAL_PTY_COLS,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|err| RunTaskError::Internal(format!("Failed to allocate PTY: {err}")))?;
+
+    let child = pair.slave.spawn_command(child_cmd).map_err(|err| {
+        RunTaskError::Internal(format!("Failed to start powershell session: {err}"))
+    })?;
+
+    let reader = pair.master.try_clone_reader().map_err(|err| {
+        RunTaskError::Internal(format!("Failed to open powershell reader: {err}"))
+    })?;
+    let writer = pair.master.take_writer().map_err(|err| {
+        RunTaskError::Internal(format!("Failed to open powershell writer: {err}"))
+    })?;
+    let slave = pair.slave;
+
+    let child = Arc::new(StdRwLock::new(child));
+    let (task_stdin_tx, _) = tokio_mpsc::channel::<String>(1);
+    let (stdout_tx, _) = broadcast::channel::<String>(1);
+    let last_activity = Arc::new(AtomicU64::new(0));
+
+    let task_key = start_detached_task_with_requested_key(
+        requested_task_key,
+        action_name,
+        folder,
+        raw_history_file_name,
+        child.clone(),
+        task_stdin_tx,
+        stdout_tx,
+        last_activity,
+    )
+    .await?;
+
+    {
+        let mut app = APP_DATA.write().await;
+        let _ = app.set_task_power_channels(
+            task_key.as_str(),
+            PowerChannels {
+                input_tx,
+                output_rx: Arc::new(Mutex::new(output_rx)),
+            },
+        );
+    }
+
+    thread::spawn(move || {
+        if let Err(err) = run_in_powershell_io(input_rx, output_tx, child, reader, writer, slave) {
+            eprintln!("[main_powershell_detached] run loop error: {err}");
+        }
+    });
+
+    Ok(task_key)
 }
 
 #[cfg(windows)]
@@ -141,56 +233,14 @@ pub fn is_windows_shell_command(command: &str) -> bool {
     )
 }
 
-pub fn run_in_powershell(
+fn run_in_powershell_io(
     input_rx: mpsc::Receiver<Vec<u8>>,
     output_tx: mpsc::Sender<Vec<u8>>,
-    command: &str,
-    folder: &str,
+    child: Arc<StdRwLock<Box<dyn Child + Send + Sync>>>,
+    mut reader: Box<dyn Read + Send>,
+    mut writer: Box<dyn Write + Send>,
+    _slave: Box<dyn SlavePty + Send>,
 ) -> anyhow::Result<()> {
-    println!("run_in_powershell");
-    let pty = native_pty_system();
-    let pair = pty.openpty(PtySize {
-        rows: TERMINAL_PTY_ROWS,
-        cols: TERMINAL_PTY_COLS,
-        pixel_width: 0,
-        pixel_height: 0,
-    })?;
-
-    let mut cmd = CommandBuilder::new(resolve_powershell_exe());
-
-    cmd.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NoExit",
-        "-Command",
-        format!(
-            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
-        )
-        .as_str(),
-    ]);
-
-    cmd.cwd(folder);
-
-    cmd.env("TERM", "xterm-256color");
-    cmd.env("COLORTERM", "truecolor");
-    cmd.env("CLICOLOR", "1");
-    cmd.env("CLICOLOR_FORCE", "1");
-
-    #[cfg(windows)]
-    cmd.env("PATH", expand_env(&std::env::var("PATH")?));
-
-    println!("Running in powershell: {command}");
-
-    let mut child = pair.slave.spawn_command(cmd)?;
-
-    // Keep the slave handle alive for the lifetime of this function.
-    // On Windows PTY/ConPTY paths, dropping it immediately can cause
-    // surprising behavior depending on handle inheritance details.
-    let _slave = pair.slave;
-
-    let mut reader = pair.master.try_clone_reader()?;
-    let mut writer = pair.master.take_writer()?;
-
     let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
 
     let pty_output_thread = thread::spawn(move || {
@@ -211,7 +261,6 @@ pub fn run_in_powershell(
                     pending = trailing_pending;
 
                     for _ in 0..cpr_count {
-                        // Reply to CPR (ESC [ 6 n) so PSReadLine doesn't block.
                         let reply = format!("\x1b[{};{}R", TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS)
                             .into_bytes();
                         let _ = auto_input_tx.send(reply);
@@ -236,16 +285,16 @@ pub fn run_in_powershell(
         eprintln!("[pty output thread] exiting");
     });
 
-    // Send a deterministic startup probe once the reader thread is running.
     writer.write_all(b"Write-Output '__KAJA_PTY_READY__'\r\n")?;
     writer.flush()?;
 
     let (child_exit_tx, child_exit_rx) = mpsc::channel::<()>();
     let child_wait_thread = thread::spawn(move || {
-        match child.wait() {
-            Ok(status) => eprintln!("[power child] exited with status: {status:?}"),
-            Err(err) => eprintln!("[power child] wait error: {err}"),
-        }
+        let status = child
+            .write()
+            .ok()
+            .and_then(|mut process| process.wait().ok());
+        eprintln!("[power child] exited with status: {status:?}");
         let _ = child_exit_tx.send(());
     });
 
@@ -259,12 +308,7 @@ pub fn run_in_powershell(
         }
 
         while let Ok(auto) = auto_input_rx.try_recv() {
-            if let Err(err) = writer.write_all(&auto) {
-                eprintln!("[auto->pty] write_all error: {err}");
-                break;
-            }
-            if let Err(err) = writer.flush() {
-                eprintln!("[auto->pty] flush error: {err}");
+            if writer.write_all(&auto).is_err() || writer.flush().is_err() {
                 break;
             }
         }
@@ -274,42 +318,70 @@ pub fn run_in_powershell(
                 let mapped =
                     normalize_windows_extended_keys(&mapped, &mut pending_prefix, &mut pending_ss3);
                 let mapped = normalize_line_endings_for_pty(&mapped);
-                eprintln!(
-                    "[powershell stdin string] {}",
-                    String::from_utf8_lossy(&mapped)
-                );
 
-                if let Err(err) = writer.write_all(&mapped) {
-                    eprintln!("[stdin->pty] write_all error: {err}");
-                    break;
-                }
-                if let Err(err) = writer.flush() {
-                    eprintln!("[stdin->pty] flush error: {err}");
+                if writer.write_all(&mapped).is_err() || writer.flush().is_err() {
                     break;
                 }
             }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Keep waiting for stdin while powershell stays alive.
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                eprintln!("[main] input channel disconnected");
-                break;
-            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
 
     drop(writer);
+    let _ = pty_output_thread.join();
+    let _ = child_wait_thread.join();
 
-    if let Err(err) = pty_output_thread.join() {
-        eprintln!("[run_in_powershell] pty output thread join error: {err:?}");
-    }
-
-    if let Err(err) = child_wait_thread.join() {
-        eprintln!("[run_in_powershell] child wait thread join error: {err:?}");
-    }
-
-    eprintln!("[run_in_powershell] exiting");
     Ok(())
+}
+
+pub fn run_in_powershell(
+    input_rx: mpsc::Receiver<Vec<u8>>,
+    output_tx: mpsc::Sender<Vec<u8>>,
+    command: &str,
+    folder: &str,
+) -> anyhow::Result<()> {
+    let pty = native_pty_system();
+    let pair = pty.openpty(PtySize {
+        rows: TERMINAL_PTY_ROWS,
+        cols: TERMINAL_PTY_COLS,
+        pixel_width: 0,
+        pixel_height: 0,
+    })?;
+
+    let mut cmd = CommandBuilder::new(resolve_powershell_exe());
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NoExit",
+        "-Command",
+        format!(
+            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
+        )
+        .as_str(),
+    ]);
+    cmd.cwd(folder);
+    cmd.env("TERM", "xterm-256color");
+    cmd.env("COLORTERM", "truecolor");
+    cmd.env("CLICOLOR", "1");
+    cmd.env("CLICOLOR_FORCE", "1");
+
+    #[cfg(windows)]
+    cmd.env("PATH", expand_env(&std::env::var("PATH")?));
+
+    let child = pair.slave.spawn_command(cmd)?;
+    let reader = pair.master.try_clone_reader()?;
+    let writer = pair.master.take_writer()?;
+    let slave = pair.slave;
+
+    run_in_powershell_io(
+        input_rx,
+        output_tx,
+        Arc::new(StdRwLock::new(child)),
+        reader,
+        writer,
+        slave,
+    )
 }
 
 pub fn resolve_full_path_to_shell() -> String {

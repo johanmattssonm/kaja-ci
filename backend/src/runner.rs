@@ -11,7 +11,6 @@ use std::path::PathBuf;
 use std::sync::{
     Arc, RwLock as StdRwLock,
     atomic::{AtomicU64, Ordering},
-    mpsc as std_mpsc,
 };
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1071,7 +1070,7 @@ async fn flush_pending_powershell_stdin(task_key: &str, stdin_state: Arc<Mutex<B
             break;
         };
 
-        if power_in(pending.clone().into_bytes()).is_err() {
+        if power_in(task_key, pending.clone().into_bytes()).is_err() {
             let mut state = stdin_state.lock().await;
             state.pending.push_front(pending);
             break;
@@ -1088,13 +1087,19 @@ async fn attach_to_powershell_session(
     flush_pending_powershell_stdin(task_key, stdin_state).await;
 
     let mut attached_session = session.clone();
+    let attached_task_key = task_key.to_string();
 
     actix_web::rt::spawn(async move {
         let mut state = TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
         let mut utf8_pending = Vec::new();
 
         loop {
-            let chunk = match actix_web::rt::task::spawn_blocking(power_out).await {
+            let blocking_task_key = attached_task_key.clone();
+            let chunk = match actix_web::rt::task::spawn_blocking(move || {
+                power_out(blocking_task_key.as_str())
+            })
+            .await
+            {
                 Ok(Some(chunk)) => chunk,
                 _ => break,
             };
@@ -1425,7 +1430,12 @@ async fn process_std_in(action: Action, stdin_state: Arc<Mutex<BuildInputState>>
     };
 
     if use_powershell_mode() {
-        if power_in(input_line.clone().into_bytes()).is_err() {
+        if let Some(task_key) = task_key.as_deref() {
+            if power_in(task_key, input_line.clone().into_bytes()).is_err() {
+                let mut state = stdin_state.lock().await;
+                state.pending.push_front(input_line);
+            }
+        } else {
             let mut state = stdin_state.lock().await;
             state.pending.push_front(input_line);
         }
@@ -2105,7 +2115,7 @@ async fn handle_detached_task_key_start_error(
     RunTaskError::Internal(err)
 }
 
-async fn start_detached_task_with_requested_key(
+pub async fn start_detached_task_with_requested_key(
     requested_task_key: &str,
     action_name: &str,
     project_folder: &str,
@@ -2181,8 +2191,8 @@ async fn start_detached_action(
 
     if use_powershell_mode() {
         println!("Powershell enabled, running.");
-        start_detached_action_powershell(&action).await?;
-        return Ok(task_key);
+        return start_detached_action_powershell(task_key.as_str(), &action, raw_history_file_name)
+            .await;
     }
 
     println!("Regular *nix shell.");
@@ -2196,7 +2206,11 @@ async fn start_detached_action(
     .await
 }
 
-async fn start_detached_action_powershell(action: &Action) -> Result<(), RunTaskError> {
+async fn start_detached_action_powershell(
+    requested_task_key: &str,
+    action: &Action,
+    raw_history_file_name: Option<String>,
+) -> Result<String, RunTaskError> {
     let action_name = action.action.as_str();
     println!("start_detached_action_powershell {action_name}");
 
@@ -2209,11 +2223,14 @@ async fn start_detached_action_powershell(action: &Action) -> Result<(), RunTask
         return Err(RunTaskError::InvalidProjectFolder);
     };
 
-    main_powershell(configured_command.as_str(), project_folder).map_err(|err| {
-        RunTaskError::Internal(format!("Failed to start powershell session: {err}"))
-    })?;
-
-    Ok(())
+    main_powershell_detached(
+        requested_task_key,
+        action_name,
+        configured_command.as_str(),
+        project_folder,
+        raw_history_file_name,
+    )
+    .await
 }
 
 async fn start_detached_action_nix(
@@ -2672,7 +2689,9 @@ async fn start_build(
             return;
         };
 
-        if let Err(err) = main_powershell(configured_command.as_str(), folder) {
+        if let Err(err) =
+            main_powershell_for_task(task_key.as_str(), configured_command.as_str(), folder).await
+        {
             send_status(session, "FAILED").await;
             send_stdout_for_task(
                 session,
@@ -2695,7 +2714,12 @@ async fn start_build(
         let mut utf8_pending = Vec::new();
 
         loop {
-            let bytes = match actix_web::rt::task::spawn_blocking(power_out).await {
+            let blocking_task_key = task_key.clone();
+            let bytes = match actix_web::rt::task::spawn_blocking(move || {
+                power_out(blocking_task_key.as_str())
+            })
+            .await
+            {
                 Ok(Some(bytes)) => bytes,
                 _ => break,
             };

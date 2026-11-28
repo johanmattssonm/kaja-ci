@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex, RwLock as StdRwLock, mpsc as std_mpsc};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
 use crate::branch::{current_branch_or_label, latest_commit_or_empty};
@@ -24,11 +24,18 @@ pub struct AppData {
 }
 
 #[derive(Clone)]
+pub struct PowerChannels {
+    pub input_tx: std_mpsc::Sender<Vec<u8>>,
+    pub output_rx: Arc<Mutex<std_mpsc::Receiver<Vec<u8>>>>,
+}
+
+#[derive(Clone)]
 pub struct Task {
     pub history: Vec<u8>,
     pub running_command: Option<Arc<StdRwLock<Box<dyn Child + Send + Sync>>>>,
     pub stdin_tx: Option<mpsc::Sender<String>>,
     pub stdout_tx: Option<broadcast::Sender<String>>,
+    pub power_channels: Option<PowerChannels>,
     pub last_activity: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -128,6 +135,7 @@ impl AppData {
             task.running_command = None;
             task.stdin_tx = None;
             task.stdout_tx = None;
+            task.power_channels = None;
         }
 
         self.running_task = None;
@@ -202,6 +210,7 @@ impl AppData {
             running_command: Some(command),
             stdin_tx: Some(stdin_tx),
             stdout_tx: Some(stdout_tx),
+            power_channels: None,
             last_activity,
         };
 
@@ -305,6 +314,7 @@ impl AppData {
         task.running_command = None;
         task.stdin_tx = None;
         task.stdout_tx = None;
+        task.power_channels = None;
         self.tasks.remove(key);
 
         let completed_action = status_action
@@ -394,6 +404,28 @@ impl AppData {
                     .insert(task_key.to_string(), metadata);
             }
         }
+    }
+
+    pub fn set_task_power_channels(
+        &mut self,
+        task_key: &str,
+        power_channels: PowerChannels,
+    ) -> Result<(), String> {
+        let Some(task) = self.tasks.get_mut(task_key) else {
+            return Err(format!("Task not found: {task_key}"));
+        };
+
+        task.power_channels = Some(power_channels.clone());
+
+        if self.running_task.as_ref().is_some_and(|_| {
+            format!("{}-{}", self.running_task_name, self.running_project) == task_key
+        }) {
+            if let Some(running_task) = self.running_task.as_mut() {
+                running_task.power_channels = Some(power_channels);
+            }
+        }
+
+        Ok(())
     }
 
     pub fn task_history(&self, key: &str) -> Option<Vec<u8>> {
