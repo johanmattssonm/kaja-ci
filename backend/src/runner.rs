@@ -835,7 +835,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_payload_uses_screen_action_for_cr_progress_updates() {
+    fn terminal_payload_keeps_stdout_action_for_cr_progress_updates() {
         let mut screen = TerminalScreen::new(2, 80);
         let chunk = "Downloading 61 crates, remaining bytes: 8.1MiB\r";
         screen.feed(chunk);
@@ -843,14 +843,14 @@ mod tests {
         let payload = build_terminal_action_payload(&screen, chunk, false).unwrap();
         let response: ActionResponse = serde_json::from_str(payload.as_str()).unwrap();
 
-        assert_eq!(response.action, "SCREEN");
-        assert_eq!(response.cursor_row, Some(screen.cursor_row));
+        assert_eq!(response.action, "STDOUT");
+        assert_eq!(response.cursor_row, None);
         assert_eq!(response.cursor_col, Some(screen.cursor_col));
-        assert_eq!(response.stdout.unwrap(), screen.to_text());
+        assert_eq!(response.stdout.unwrap(), chunk);
     }
 
     #[test]
-    fn terminal_payload_uses_screen_action_for_ansi_cursor_controls() {
+    fn terminal_payload_keeps_stdout_action_for_ansi_cursor_controls() {
         let mut screen = TerminalScreen::new(2, 80);
         let chunk = "\u{1b}[112X\u{1b}[112C";
         screen.feed(chunk);
@@ -858,8 +858,8 @@ mod tests {
         let payload = build_terminal_action_payload(&screen, chunk, false).unwrap();
         let response: ActionResponse = serde_json::from_str(payload.as_str()).unwrap();
 
-        assert_eq!(response.action, "SCREEN");
-        assert_eq!(response.stdout.unwrap(), screen.to_text());
+        assert_eq!(response.action, "STDOUT");
+        assert_eq!(response.stdout.unwrap(), chunk);
     }
 
     #[test]
@@ -2423,16 +2423,19 @@ async fn start_detached_action_nix(
     .await?;
 
     broadcast_task_status(&stdout_tx, "RUNNING");
-    broadcast_task_stdout(
-        task_key.as_str(),
-        &stdout_tx,
-        format!("Starting '{}' task...\n", action_name),
-    );
-    broadcast_task_stdout(
-        task_key.as_str(),
-        &stdout_tx,
-        format!("[runner] shell: {}\n", runner_shell_label()),
-    );
+
+    if !is_terminal_action(action_name) {
+        broadcast_task_stdout(
+            task_key.as_str(),
+            &stdout_tx,
+            format!("Starting '{}' task...\n", action_name),
+        );
+        broadcast_task_stdout(
+            task_key.as_str(),
+            &stdout_tx,
+            format!("[runner] shell: {}\n", runner_shell_label()),
+        );
+    }
 
     drop(pty_pair.slave);
 
@@ -2445,6 +2448,7 @@ async fn start_detached_action_nix(
 
     let task_key_stdout = task_key.clone();
     let stdout_tx_reader = stdout_tx.clone();
+    let force_screen = false;
 
     std::thread::spawn(move || {
         run_detached_action_pty_reader_loop(
@@ -2542,24 +2546,12 @@ fn broadcast_task_status(stdout_tx: &broadcast::Sender<String>, status: &str) {
     }
 }
 
-fn chunk_needs_screen_payload(chunk: &str) -> bool {
-    if chunk.contains('\r') {
-        return true;
-    }
-
-    // Normal-screen terminal UI updates (e.g. cargo progress) often use ANSI
-    // cursor/erase controls that the frontend doesn't interpret in STDOUT mode.
-    // Switch to SCREEN for those chunks so users still see live progress.
-    chunk.contains("\u{1b}[")
-}
-
 fn build_terminal_action_payload(
     state: &TerminalScreen,
     chunk: &str,
     force_screen: bool,
 ) -> Option<String> {
-    let needs_screen =
-        force_screen || state.in_alternate_screen() || chunk_needs_screen_payload(chunk);
+    let needs_screen = force_screen || state.in_alternate_screen();
 
     let action = if needs_screen {
         ActionResponse {
@@ -2729,18 +2721,21 @@ async fn start_build(
     task_key: String,
 ) {
     send_status(session, "RUNNING").await;
-    send_stdout_for_task(
-        session,
-        task_key.as_str(),
-        format!("Starting '{}' task...\n", action.action).as_str(),
-    )
-    .await;
-    send_stdout_for_task(
-        session,
-        task_key.as_str(),
-        format!("[runner] shell: {}\n", runner_shell_label()).as_str(),
-    )
-    .await;
+
+    if !is_terminal_action(action.action.as_str()) {
+        send_stdout_for_task(
+            session,
+            task_key.as_str(),
+            format!("Starting '{}' task...\n", action.action).as_str(),
+        )
+        .await;
+        send_stdout_for_task(
+            session,
+            task_key.as_str(),
+            format!("[runner] shell: {}\n", runner_shell_label()).as_str(),
+        )
+        .await;
+    }
 
     if let Some(configured_command) = resolve_action_command(&action) {
         send_stdout_for_task(

@@ -257,6 +257,8 @@ pub fn run_in_powershell(
 pub fn run_in_powershell(
     _input_rx: mpsc::Receiver<Vec<u8>>,
     _output_tx: mpsc::Sender<Vec<u8>>,
+    _command: &str,
+    _folder: &str,
 ) -> anyhow::Result<()> {
     Err(anyhow::anyhow!(
         "PowerShell runner is only supported on Windows"
