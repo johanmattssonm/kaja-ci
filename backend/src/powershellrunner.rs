@@ -1,7 +1,10 @@
 use crate::app::{APP_DATA, PowerChannels};
-use crate::runner::TERMINAL_PTY_COLS;
+use crate::clone::{
+    clone_target_dir_from_command, ensure_project_ci_defaults, ensure_project_in_settings,
+};
 use crate::runner::TERMINAL_PTY_ROWS;
 use crate::runner::{RunTaskError, start_detached_task_with_requested_key};
+use crate::runner::{TERMINAL_PTY_COLS, handle_detached_action_exit};
 use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
 use std::{
     env,
@@ -143,7 +146,7 @@ pub async fn main_powershell_detached(
         raw_history_file_name,
         child.clone(),
         task_stdin_tx,
-        stdout_tx,
+        stdout_tx.clone(),
         last_activity,
     )
     .await?;
@@ -159,9 +162,27 @@ pub async fn main_powershell_detached(
         );
     }
 
+    let detached_task_key = task_key.clone();
+    let detached_action_name = action_name.to_string();
+    let detached_command = command.to_string();
+    let detached_folder = folder.to_string();
+
     thread::spawn(move || {
-        if let Err(err) = run_in_powershell_io(input_rx, output_tx, child, reader, writer, slave) {
-            eprintln!("[main_powershell_detached] run loop error: {err}");
+        match run_in_powershell_io(input_rx, output_tx, child.clone(), reader, writer, slave) {
+            Ok(true) => {
+                handle_detached_action_exit(
+                    detached_task_key,
+                    stdout_tx,
+                    child,
+                    detached_action_name,
+                    detached_folder,
+                    Some(detached_command),
+                );
+            }
+            Ok(false) => {}
+            Err(err) => {
+                eprintln!("[main_powershell_detached] run loop error: {err}");
+            }
         }
     });
 
@@ -240,7 +261,7 @@ fn run_in_powershell_io(
     mut reader: Box<dyn Read + Send>,
     mut writer: Box<dyn Write + Send>,
     _slave: Box<dyn SlavePty + Send>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
 
     let pty_output_thread = thread::spawn(move || {
@@ -288,21 +309,24 @@ fn run_in_powershell_io(
     writer.write_all(b"Write-Output '__KAJA_PTY_READY__'\r\n")?;
     writer.flush()?;
 
-    let (child_exit_tx, child_exit_rx) = mpsc::channel::<()>();
+    let (child_exit_tx, child_exit_rx) = mpsc::channel::<bool>();
     let child_wait_thread = thread::spawn(move || {
         let status = child
             .write()
             .ok()
             .and_then(|mut process| process.wait().ok());
+        let ok = status.as_ref().is_some_and(|exit| exit.exit_code() == 0);
         eprintln!("[power child] exited with status: {status:?}");
-        let _ = child_exit_tx.send(());
+        let _ = child_exit_tx.send(ok);
     });
 
     let mut pending_prefix = None;
     let mut pending_ss3 = Vec::new();
+    let mut exit_ok = false;
 
     loop {
-        if child_exit_rx.try_recv().is_ok() {
+        if let Ok(ok) = child_exit_rx.try_recv() {
+            exit_ok = ok;
             println!("power exit.");
             break;
         }
@@ -332,7 +356,7 @@ fn run_in_powershell_io(
     let _ = pty_output_thread.join();
     let _ = child_wait_thread.join();
 
-    Ok(())
+    Ok(exit_ok)
 }
 
 pub fn run_in_powershell(
@@ -374,14 +398,16 @@ pub fn run_in_powershell(
     let writer = pair.master.take_writer()?;
     let slave = pair.slave;
 
-    run_in_powershell_io(
+    let _ = run_in_powershell_io(
         input_rx,
         output_tx,
         Arc::new(StdRwLock::new(child)),
         reader,
         writer,
         slave,
-    )
+    )?;
+
+    Ok(())
 }
 
 pub fn resolve_full_path_to_shell() -> String {

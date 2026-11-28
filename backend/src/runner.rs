@@ -1969,7 +1969,7 @@ fn run_detached_action_pty_writer_loop<W: Write>(
     }
 }
 
-fn handle_detached_action_exit(
+pub fn handle_detached_action_exit(
     task_key: String,
     stdout_tx: broadcast::Sender<String>,
     child: Arc<StdRwLock<Box<dyn Child + Send + Sync>>>,
