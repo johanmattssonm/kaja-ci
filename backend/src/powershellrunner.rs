@@ -175,6 +175,8 @@ pub fn run_in_powershell(
     cmd.env("COLORTERM", "truecolor");
     cmd.env("CLICOLOR", "1");
     cmd.env("CLICOLOR_FORCE", "1");
+
+    #[cfg(windows)]
     cmd.env("PATH", expand_env(&std::env::var("PATH")?));
 
     println!("Running in powershell: {command}");

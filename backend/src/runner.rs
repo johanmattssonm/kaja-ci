@@ -1674,7 +1674,7 @@ fn runner_shell_label() -> String {
 }
 
 fn debug_log_shell_output(chunk: &str) {
-    println!("powershell stdout:\n{}", chunk);
+    println!("stdout:\n{}", chunk);
 }
 
 fn mirror_powershell_stdout_to_terminal(
