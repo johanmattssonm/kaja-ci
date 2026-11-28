@@ -1,6 +1,10 @@
 use serde::*;
 use std::collections::HashMap;
 
+fn default_terminal_command() -> String {
+    "screen -x kaja-$(hostname)".to_string()
+}
+
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct Action {
@@ -19,28 +23,6 @@ pub struct ActionResponse {
     pub stdout: Option<String>,
     pub cursor_row: Option<usize>,
     pub cursor_col: Option<usize>,
-}
-
-pub fn default_terminal_command() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        return "powershell".to_string();
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        return "zsh".to_string();
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        return "bash".to_string();
-    }
-
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        "bash".to_string()
-    }
 }
 
 #[derive(Debug)]
@@ -150,6 +132,9 @@ pub struct BuildCommands {
     pub release: Option<String>,
     pub clean: Option<String>,
     pub terminal: Option<String>,
+    #[serde(default)]
+    #[serde(rename = "base-shell")]
+    pub base_shell: Option<String>,
     pub custom_comands: Option<Vec<CustomCommand>>,
     #[serde(default)]
     #[serde(rename = "scheduled-run")]
@@ -171,6 +156,7 @@ impl Default for BuildCommands {
             release: None,
             clean: None,
             terminal: Some(default_terminal_command()),
+            base_shell: Some(default_terminal_command()),
             custom_comands: None,
             scheduled_runs: None,
             tasks: None,

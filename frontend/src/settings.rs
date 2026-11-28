@@ -574,6 +574,7 @@ async fn save_settings(id: String) {
         release: Some(release.clone()),
         clean: Some(clean.clone()),
         terminal: Some(terminal.clone()),
+        base_shell: Some(terminal.clone()),
         custom_comands: Some(custom_commands.clone()),
         scheduled_runs: Some(scheduled_runs.clone()),
         tasks: Some(tasks.clone()),

@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::clone::default_ci_json_value;
+use crate::clone::default_terminal_command;
 use crate::runner::ProjectGetParams;
 use crate::taskrunner;
 use actix_web::http::header::ContentType;
@@ -58,6 +59,7 @@ pub async fn settings_page(params: web::Query<ProjectGetParams>) -> impl Respond
                         release="$(settings.release.unwrap_or_default())"
                         clean="$(settings.clean.unwrap_or_default())"
                         terminal="$(settings.terminal.unwrap_or_default())"
+                        base-shell="$(settings.base_shell.unwrap_or_default())"
                         custom="$(commands_json)"
                         scheduled="$(scheduled_json)"
                         tasks="$(tasks_json)"
@@ -89,7 +91,8 @@ pub async fn save_settings(
     let settings_json = serde_json::json!({
         "tasks": task_rows,
         "run-default": run_all,
-        "scheduled-run": scheduled_runs
+        "scheduled-run": scheduled_runs,
+        "base-shell": build_commands.base_shell.clone().unwrap_or_default()
     });
 
     let update_settings = serde_json::to_string_pretty(&settings_json);

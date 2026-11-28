@@ -89,13 +89,14 @@ fn expand_env(s: &str) -> String {
     }
 }
 
-#[cfg(windows)]
 pub fn run_in_powershell(
     input_rx: mpsc::Receiver<Vec<u8>>,
     output_tx: mpsc::Sender<Vec<u8>>,
     command: &str,
     folder: &str,
 ) -> anyhow::Result<()> {
+    println!("Run in PowerShell (powershellrunner)");
+
     let pty = native_pty_system();
     let pair = pty.openpty(PtySize {
         rows: TERMINAL_PTY_ROWS,
@@ -104,7 +105,7 @@ pub fn run_in_powershell(
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new(resolve_windows_powershell_exe());
+    let mut cmd = CommandBuilder::new(resolve_full_path_to_shell());
 
     cmd.args([
         "-NoLogo",
@@ -112,160 +113,76 @@ pub fn run_in_powershell(
         "-NoExit",
         "-Command",
         format!(
-            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
+            "$env:TERM='xterm-256color'; $env:COLORTERM='truecolor'; $env:CLICOLOR='1'; $env:CLICOLOR_FORCE='1'; if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; {command}"
         )
         .as_str(),
     ]);
 
     cmd.cwd(folder);
-
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
     cmd.env("CLICOLOR", "1");
     cmd.env("CLICOLOR_FORCE", "1");
-    cmd.env("PATH", expand_env(&std::env::var("PATH")?));
-
-    println!("Running in powershell: {command}");
 
     let mut child = pair.slave.spawn_command(cmd)?;
-
-    // Keep the slave handle alive for the lifetime of this function.
-    // On Windows PTY/ConPTY paths, dropping it immediately can cause
-    // surprising behavior depending on handle inheritance details.
     let _slave = pair.slave;
 
     let mut reader = pair.master.try_clone_reader()?;
     let mut writer = pair.master.take_writer()?;
 
-    let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
-
     let pty_output_thread = thread::spawn(move || {
         let mut buf = [0u8; 1024];
-        let mut pending = Vec::new();
 
         loop {
             match reader.read(&mut buf) {
-                Ok(0) => {
-                    eprintln!("[pty] EOF");
-                    break;
-                }
+                Ok(0) => break,
                 Ok(n) => {
-                    let mut combined = pending;
-                    combined.extend_from_slice(&buf[..n]);
-
-                    let (sanitized_out, cpr_count, trailing_pending) = strip_cpr_queries(&combined);
-                    pending = trailing_pending;
-
-                    for _ in 0..cpr_count {
-                        // Reply to CPR (ESC [ 6 n) so PSReadLine doesn't block.
-                        let reply = format!("\x1b[{};{}R", TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS)
-                            .into_bytes();
-                        let _ = auto_input_tx.send(reply);
-                    }
-
-                    if !sanitized_out.is_empty() {
-                        debug_dump_stdout_chunk(&sanitized_out);
-                        if output_tx.send(sanitized_out).is_err() {
-                            eprintln!("[pty->main] output receiver dropped");
-                            break;
-                        }
+                    let chunk = buf[..n].to_vec();
+                    if output_tx.send(chunk).is_err() {
+                        break;
                     }
                 }
-                Err(err) => {
-                    eprintln!("[pty] read error: {err}");
-                    break;
-                }
+                Err(_) => break,
             }
         }
-
-        eprintln!("[pty output thread] exiting");
     });
-
-    // Send a deterministic startup probe once the reader thread is running.
-    writer.write_all(b"Write-Output '__KAJA_PTY_READY__'\r\n")?;
-    writer.flush()?;
-
-    let (child_exit_tx, child_exit_rx) = mpsc::channel::<()>();
-    let child_wait_thread = thread::spawn(move || {
-        match child.wait() {
-            Ok(status) => eprintln!("[power child] exited with status: {status:?}"),
-            Err(err) => eprintln!("[power child] wait error: {err}"),
-        }
-        let _ = child_exit_tx.send(());
-    });
-
-    let mut pending_prefix = None;
-    let mut pending_ss3 = Vec::new();
 
     loop {
-        if child_exit_rx.try_recv().is_ok() {
-            println!("power exit.");
-            break;
-        }
-
-        while let Ok(auto) = auto_input_rx.try_recv() {
-            if let Err(err) = writer.write_all(&auto) {
-                eprintln!("[auto->pty] write_all error: {err}");
-                break;
-            }
-            if let Err(err) = writer.flush() {
-                eprintln!("[auto->pty] flush error: {err}");
-                break;
-            }
-        }
-
         match input_rx.recv_timeout(Duration::from_millis(50)) {
             Ok(mapped) => {
-                let mapped =
-                    normalize_windows_extended_keys(&mapped, &mut pending_prefix, &mut pending_ss3);
                 let mapped = normalize_line_endings_for_pty(&mapped);
 
-                if let Err(err) = writer.write_all(&mapped) {
-                    eprintln!("[stdin->pty] write_all error: {err}");
+                if writer.write_all(&mapped).is_err() {
                     break;
                 }
-                if let Err(err) = writer.flush() {
-                    eprintln!("[stdin->pty] flush error: {err}");
+                if writer.flush().is_err() {
                     break;
                 }
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Keep waiting for stdin while powershell stays alive.
+                if let Ok(Some(_)) = child.try_wait() {
+                    break;
+                }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
-                eprintln!("[main] input channel disconnected");
                 break;
             }
         }
     }
 
     drop(writer);
+    let _ = pty_output_thread.join();
+    let _ = child.wait();
 
-    if let Err(err) = pty_output_thread.join() {
-        eprintln!("[run_in_powershell] pty output thread join error: {err:?}");
-    }
-
-    if let Err(err) = child_wait_thread.join() {
-        eprintln!("[run_in_powershell] child wait thread join error: {err:?}");
-    }
-
-    eprintln!("[run_in_powershell] exiting");
     Ok(())
 }
 
-#[cfg(not(windows))]
-pub fn run_in_powershell(
-    _input_rx: mpsc::Receiver<Vec<u8>>,
-    _output_tx: mpsc::Sender<Vec<u8>>,
-    _command: &str,
-    _folder: &str,
-) -> anyhow::Result<()> {
-    Err(anyhow::anyhow!(
-        "PowerShell runner is only supported on Windows"
-    ))
+pub fn resolve_full_path_to_shell() -> String {
+    return "/snap/bin/powershell".to_string();
+    //return resolve_powershell_windows();
 }
 
-fn resolve_windows_powershell_exe() -> String {
+fn resolve_powershell_windows() -> String {
     // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
     // for downstream renderers than legacy Windows PowerShell 5.1.
     let mut candidates = Vec::<PathBuf>::new();
@@ -304,6 +221,32 @@ fn resolve_windows_powershell_exe() -> String {
     }
 
     r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
+}
+
+fn power_env_override() -> Option<String> {
+    let override_value = env::var("POWER").ok()?;
+    let trimmed = override_value.trim();
+
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let normalized = trimmed.to_ascii_lowercase();
+    if matches!(normalized.as_str(), "1" | "true" | "yes" | "on") {
+        return None;
+    }
+
+    Some(trimmed.to_string())
+}
+
+#[cfg(windows)]
+pub fn resolve_powershell_exe() -> String {
+    power_env_override().unwrap_or_else(resolve_windows_powershell_exe)
+}
+
+#[cfg(not(windows))]
+pub fn resolve_powershell_exe() -> String {
+    power_env_override().unwrap_or_else(|| "pwsh".to_string())
 }
 
 fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {

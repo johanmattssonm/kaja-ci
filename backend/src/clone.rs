@@ -102,7 +102,7 @@ pub fn normalize_project_path(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-fn default_terminal_command() -> String {
+pub fn default_terminal_command() -> String {
     #[cfg(target_os = "windows")]
     {
         return "powershell".to_string();

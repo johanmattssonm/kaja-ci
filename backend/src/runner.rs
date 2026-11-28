@@ -22,7 +22,6 @@ const TASK_IDLE_TIMEOUT_SECONDS: u64 = 60 * 60;
 const TASK_IDLE_CHECK_INTERVAL_SECONDS: u64 = 30;
 pub const TERMINAL_PTY_ROWS: u16 = 20;
 pub const TERMINAL_PTY_COLS: u16 = 113;
-const WINDOWS_POWERSHELL_TASK_KEY: &str = "powershell-running";
 
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
@@ -977,6 +976,10 @@ fn build_detached_task_key(action_name: &str, folder: &str) -> String {
 }
 
 fn task_key_for_action(action: &Action) -> Option<String> {
+    if let Some(task_key) = action.task_key.as_ref().filter(|value| !value.is_empty()) {
+        return Some(task_key.clone());
+    }
+
     Some(build_task_key(&action.action, action.folder.as_deref()?))
 }
 
@@ -1052,7 +1055,6 @@ async fn flush_pending_stdin(task_key: &str, stdin_state: Arc<Mutex<BuildInputSt
     }
 }
 
-#[cfg(target_os = "windows")]
 async fn flush_pending_powershell_stdin(task_key: &str, stdin_state: Arc<Mutex<BuildInputState>>) {
     loop {
         let pending = {
@@ -1077,16 +1079,11 @@ async fn flush_pending_powershell_stdin(task_key: &str, stdin_state: Arc<Mutex<B
     }
 }
 
-#[cfg(target_os = "windows")]
 async fn attach_to_powershell_session(
     session: &mut Session,
     stdin_state: Arc<Mutex<BuildInputState>>,
     task_key: &str,
 ) -> bool {
-    if task_key != WINDOWS_POWERSHELL_TASK_KEY {
-        return false;
-    }
-
     send_status(session, "RUNNING").await;
     flush_pending_powershell_stdin(task_key, stdin_state).await;
 
@@ -1114,15 +1111,6 @@ async fn attach_to_powershell_session(
     });
 
     true
-}
-
-#[cfg(not(target_os = "windows"))]
-async fn attach_to_powershell_session(
-    _session: &mut Session,
-    _stdin_state: Arc<Mutex<BuildInputState>>,
-    _task_key: &str,
-) -> bool {
-    false
 }
 
 async fn attach_to_running_task(
@@ -1242,8 +1230,10 @@ async fn process_attach_action(
         state.task_key = Some(task_key.clone());
     }
 
-    if attach_to_powershell_session(session, stdin_state.clone(), task_key.as_str()).await {
-        return;
+    if use_powershell_mode() {
+        if attach_to_powershell_session(session, stdin_state.clone(), task_key.as_str()).await {
+            return;
+        }
     }
 
     if attach_to_running_task(session, stdin_state, task_key.as_str()).await {
@@ -1434,8 +1424,7 @@ async fn process_std_in(action: Action, stdin_state: Arc<Mutex<BuildInputState>>
         (state.task_key.clone(), state.direct_stdin_tx.clone())
     };
 
-    #[cfg(target_os = "windows")]
-    if task_key.as_deref() == Some(WINDOWS_POWERSHELL_TASK_KEY) {
+    if use_powershell_mode() {
         if power_in(input_line.clone().into_bytes()).is_err() {
             let mut state = stdin_state.lock().await;
             state.pending.push_front(input_line);
@@ -1670,7 +1659,6 @@ fn apply_git_http_workaround(program: &str, args: &[String]) -> Vec<String> {
     args.to_vec()
 }
 
-#[cfg(target_os = "windows")]
 fn resolve_windows_powershell_exe() -> String {
     // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
     // for downstream renderers than legacy Windows PowerShell 5.1.
@@ -1712,14 +1700,12 @@ fn resolve_windows_powershell_exe() -> String {
     r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
 }
 
-#[cfg(target_os = "windows")]
 fn wrap_powershell_command_with_color(command: &str) -> String {
     format!(
         "$env:TERM='xterm-256color'; $env:COLORTERM='truecolor'; $env:CLICOLOR='1'; $env:CLICOLOR_FORCE='1'; if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; & {{ {command} }} 2>&1"
     )
 }
 
-#[cfg(target_os = "windows")]
 fn is_windows_shell_command(command: &str) -> bool {
     matches!(
         command.trim().to_ascii_lowercase().as_str(),
@@ -1727,27 +1713,24 @@ fn is_windows_shell_command(command: &str) -> bool {
     )
 }
 
-fn runner_shell_label() -> String {
-    #[cfg(target_os = "windows")]
-    {
-        return format!("powershell ({})", resolve_windows_powershell_exe());
-    }
+fn use_powershell_mode() -> bool {
+    env::var("POWER")
+        .map(|value| !value.trim().is_empty())
+        .unwrap_or(false)
+}
 
-    #[cfg(not(target_os = "windows"))]
-    {
+fn runner_shell_label() -> String {
+    if use_powershell_mode() {
+        format!("powershell ({})", resolve_powershell_exe())
+    } else {
         "sh".to_string()
     }
 }
 
-#[cfg(target_os = "windows")]
 fn debug_log_shell_output(chunk: &str) {
     println!("powershell stdout:\n{}", chunk);
 }
 
-#[cfg(not(target_os = "windows"))]
-fn debug_log_shell_output(_chunk: &str) {}
-
-#[cfg(target_os = "windows")]
 fn mirror_powershell_stdout_to_terminal(
     task_key: &str,
     stdout_tx: &broadcast::Sender<String>,
@@ -1762,15 +1745,6 @@ fn mirror_powershell_stdout_to_terminal(
     // command lines in the web terminal (for example `lsls ls -ls -h`).
 }
 
-#[cfg(not(target_os = "windows"))]
-fn mirror_powershell_stdout_to_terminal(
-    _task_key: &str,
-    _stdout_tx: &broadcast::Sender<String>,
-    _chunk: &str,
-) {
-}
-
-#[cfg(target_os = "windows")]
 fn normalize_windows_stdin(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     let mut prev_was_cr = false;
@@ -1799,7 +1773,6 @@ fn normalize_windows_stdin(input: &str) -> String {
     out
 }
 
-#[cfg(target_os = "windows")]
 fn windows_ascii_label(byte: u8) -> String {
     match byte {
         b'\r' => "CR".to_string(),
@@ -1812,7 +1785,6 @@ fn windows_ascii_label(byte: u8) -> String {
     }
 }
 
-#[cfg(target_os = "windows")]
 fn debug_log_windows_stdin_bytes(input: &str) {
     let bytes = input.as_bytes();
 
@@ -1837,14 +1809,6 @@ fn debug_log_windows_stdin_bytes(input: &str) {
     }
 
     println!("powershell stdin bytes: {rendered}");
-}
-
-#[cfg(not(target_os = "windows"))]
-fn debug_log_windows_stdin_bytes(_input: &str) {}
-
-#[cfg(not(target_os = "windows"))]
-fn normalize_windows_stdin(input: &str) -> String {
-    input.to_string()
 }
 
 fn parse_command(
@@ -2254,9 +2218,8 @@ async fn start_detached_action(
         return Err(RunTaskError::NoCommandConfigured(action_name.to_string()));
     }
 
-    let requested_task_key = build_detached_task_key(action_name, project_folder.as_str());
-    let existing_task_key =
-        check_requested_task_state(action_name, requested_task_key.as_str()).await?;
+    let task_key = build_detached_task_key(action_name, project_folder.as_str());
+    let existing_task_key = check_requested_task_state(action_name, task_key.as_str()).await?;
 
     if let Some(existing_task_key) = existing_task_key {
         return Ok(existing_task_key);
@@ -2269,53 +2232,46 @@ async fn start_detached_action(
         command,
         folder: Some(project_folder.clone()),
         stdin: None,
-        task_key: None,
+        task_key: Some(task_key.clone()),
     };
 
-    #[cfg(target_os = "windows")]
-    {
-        return start_detached_action_powershell(
-            action_name.as_str(),
-            project_folder.as_str(),
-            &action,
-        )
-        .await;
+    if use_powershell_mode() {
+        println!("Powershell enabled, running.");
+        start_detached_action_powershell(&action).await?;
+        return Ok(task_key);
     }
 
-    #[cfg(not(target_os = "windows"))]
-    {
-        start_detached_action_nix(
-            requested_task_key.as_str(),
-            action_name.as_str(),
-            project_folder.as_str(),
-            raw_history_file_name,
-            action,
-        )
-        .await
-    }
+    println!("Regular *nix shell.");
+    start_detached_action_nix(
+        task_key.as_str(),
+        action_name.as_str(),
+        project_folder.as_str(),
+        raw_history_file_name,
+        action,
+    )
+    .await
 }
 
-#[cfg(target_os = "windows")]
-async fn start_detached_action_powershell(
-    action_name: &str,
-    project_folder: &str,
-    action: &Action,
-) -> Result<String, RunTaskError> {
+async fn start_detached_action_powershell(action: &Action) -> Result<(), RunTaskError> {
+    let action_name = action.action.as_str();
     println!("start_detached_action_powershell {action_name}");
 
     let Some(configured_command) = resolve_action_command(action) else {
         println!("No command in start_detached_action_powershell");
-        return Err(RunTaskError::NoCommandConfigured(action_name.to_string()));
+        return Err(RunTaskError::NoCommandConfigured(action.action.clone()));
+    };
+
+    let Some(project_folder) = action.folder.as_deref() else {
+        return Err(RunTaskError::InvalidProjectFolder);
     };
 
     main_powershell(configured_command.as_str(), project_folder).map_err(|err| {
         RunTaskError::Internal(format!("Failed to start powershell session: {err}"))
     })?;
 
-    Ok(WINDOWS_POWERSHELL_TASK_KEY.to_string())
+    Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
 async fn start_detached_action_nix(
     requested_task_key: &str,
     action_name: &str,
@@ -2760,7 +2716,6 @@ async fn start_build(
         return;
     };
 
-    #[cfg(target_os = "windows")]
     if is_windows_shell_command(configured_command.as_str()) {
         let Some(folder) = action.folder.as_deref() else {
             send_status(session, "FAILED").await;
@@ -2786,11 +2741,11 @@ async fn start_build(
 
         {
             let mut state = stdin_state.lock().await;
-            state.task_key = Some(WINDOWS_POWERSHELL_TASK_KEY.to_string());
+            state.task_key = Some(task_key.to_string());
             state.direct_stdin_tx = None;
         }
 
-        flush_pending_powershell_stdin(WINDOWS_POWERSHELL_TASK_KEY, stdin_state.clone()).await;
+        flush_pending_powershell_stdin(task_key.as_str(), stdin_state.clone()).await;
 
         let mut state = TerminalScreen::new(rows as usize, cols as usize);
         let mut utf8_pending = Vec::new();
@@ -2816,10 +2771,8 @@ async fn start_build(
         send_status(session, "SUCCESS").await;
 
         let mut state = stdin_state.lock().await;
-        if state.task_key.as_deref() == Some(WINDOWS_POWERSHELL_TASK_KEY) {
-            state.task_key = None;
-            state.pending.clear();
-        }
+        state.task_key = None;
+        state.pending.clear();
         state.direct_stdin_tx = None;
 
         return;
