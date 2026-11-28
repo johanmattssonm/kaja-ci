@@ -3,7 +3,6 @@
     "targets": ["nsis"],
     "windows": {
       "nsis": {
-        "installerHooks": "./windows/hooks.nsh"
       }
     }
   }
