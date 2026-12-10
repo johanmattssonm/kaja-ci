@@ -2,6 +2,7 @@ use actix_web::{HttpResponse, Responder, web};
 use serde::Deserialize;
 
 use crate::app::{APP_DATA, AppData};
+use crate::powershellrunner;
 
 #[derive(Deserialize)]
 pub struct AbortParams {
@@ -43,37 +44,12 @@ async fn abort_with_params(params: AbortParams) -> HttpResponse {
         }));
     };
 
-    let command_lock = match app.tasks.get_mut(&task_key) {
-        Some(task) => match task.running_command.take() {
-            Some(command_lock) => command_lock,
-            None => {
-                let mess = format!("No task running for key {}", task_key);
-
-                return HttpResponse::InternalServerError().json(serde_json::json!({
-                    "ok": false,
-                    "message": mess
-                }));
-            }
-        },
-        None => {
-            let mess = format!("No task running for key {}", task_key);
-
-            return HttpResponse::InternalServerError().json(serde_json::json!({
-                "ok": false,
-                "message": mess
-            }));
-        }
-    };
-
-    let Ok(mut command) = command_lock.write() else {
+    if let Err(err) = powershellrunner::abort_task(task_key.as_str()) {
         return HttpResponse::InternalServerError().json(serde_json::json!({
             "ok": false,
-            "message": "Failed to lock running task command."
+            "message": err.to_string()
         }));
-    };
-
-    let _ = command.kill();
-    drop(command);
+    }
 
     let _ = app.drop_task_by_key(task_key.as_str());
 

@@ -31,6 +31,33 @@ pub fn power_in(task_key: &str, input: Vec<u8>) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("power input receiver dropped"))
 }
 
+pub fn abort_task(task_key: &str) -> anyhow::Result<()> {
+    let command_lock = {
+        let mut app = APP_DATA
+            .try_write()
+            .map_err(|_| anyhow::anyhow!("app lock poisoned"))?;
+
+        let task = app
+            .tasks
+            .get_mut(task_key)
+            .ok_or_else(|| anyhow::anyhow!("task not found: {task_key}"))?;
+
+        task.running_command
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("no running command for task: {task_key}"))?
+    };
+
+    let mut command = command_lock
+        .write()
+        .map_err(|_| anyhow::anyhow!("failed to lock running task command"))?;
+
+    command
+        .kill()
+        .map_err(|err| anyhow::anyhow!("failed to kill task {task_key}: {err}"))?;
+
+    Ok(())
+}
+
 pub fn power_out(task_key: &str) -> Option<Vec<u8>> {
     let output_rx = {
         let app = APP_DATA.try_read().ok()?;
@@ -104,12 +131,14 @@ pub async fn main_powershell_detached(
     folder: &str,
     raw_history_file_name: Option<String>,
 ) -> Result<String, RunTaskError> {
-    ensure_powershell_history_file(
-        requested_task_key,
-        action_name,
-        folder,
-        raw_history_file_name.as_deref(),
-    );
+    if action_name != "terminal" {
+        ensure_powershell_history_file(
+            requested_task_key,
+            action_name,
+            folder,
+            raw_history_file_name.as_deref(),
+        );
+    }
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
 
@@ -305,7 +334,6 @@ fn run_in_powershell_io(
                     }
 
                     if !sanitized_out.is_empty() {
-                        debug_dump_stdout_chunk(&sanitized_out);
                         if output_tx.send(sanitized_out).is_err() {
                             eprintln!("[pty->main] output receiver dropped");
                             break;
@@ -313,7 +341,6 @@ fn run_in_powershell_io(
                     }
                 }
                 Err(err) => {
-                    debug_dump_stderr_chunk(err.to_string().as_bytes());
                     eprintln!("[pty] read error: {err}");
                     break;
                 }
@@ -323,7 +350,6 @@ fn run_in_powershell_io(
         eprintln!("[pty output thread] exiting");
     });
 
-    writer.write_all(b"Write-Output '__KAJA_PTY_READY__'\r\n")?;
     writer.flush()?;
 
     let (child_exit_tx, child_exit_rx) = mpsc::channel::<bool>();
@@ -350,7 +376,6 @@ fn run_in_powershell_io(
     loop {
         if let Ok(ok) = child_exit_rx.try_recv() {
             exit_ok = ok;
-            println!("power exit.");
             break;
         }
 
@@ -526,7 +551,6 @@ fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {
                 i += 1;
             }
             b'\t' => {
-                println!("TAB");
                 out.push(b'\t');
                 i += 1;
             }
@@ -754,30 +778,6 @@ fn strip_cpr_queries(input: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
     }
 
     (out, cpr_count, Vec::new())
-}
-
-fn debug_dump_stdout_chunk(bytes: &[u8]) {
-    let as_string = String::from_utf8_lossy(bytes);
-    let hex = bytes
-        .iter()
-        .map(|b| format!("{:02X}", b))
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    eprintln!("[powershell stdout string] {as_string}");
-    eprintln!("[powershell stdout hex] {hex}");
-}
-
-fn debug_dump_stderr_chunk(bytes: &[u8]) {
-    let as_string = String::from_utf8_lossy(bytes);
-    let hex = bytes
-        .iter()
-        .map(|b| format!("{:02X}", b))
-        .collect::<Vec<_>>()
-        .join(" ");
-
-    eprintln!("[powershell stderr string] {as_string}");
-    eprintln!("[powershell stderr hex] {hex}");
 }
 
 fn sanitize_cpr_sequences(input: &[u8], max_rows: u16, max_cols: u16) -> Vec<u8> {

@@ -904,6 +904,16 @@ fn apply_mode_set(params: &str, state: &mut AnsiRenderState, enable: bool) {
     }
 }
 
+fn looks_like_progress_bar_line(line: &str) -> bool {
+    let trimmed = line.trim_start();
+
+    if !(trimmed.starts_with("Building [") || trimmed.starts_with("Compiling [")) {
+        return false;
+    }
+
+    trimmed.contains("/") && trimmed.contains(":") && trimmed.contains("=")
+}
+
 fn parse_cursor_n(params: &str) -> usize {
     if params.is_empty() {
         return 1;
@@ -1063,6 +1073,20 @@ mod tests {
 
         assert!(out.contains("terminal-bold"));
         assert!(out.contains("terminal-fg-red"));
+    }
+
+    #[test]
+    fn progress_bar_line_is_suppressed_after_carriage_return() {
+        let mut state = AnsiRenderState::default();
+
+        ansi_to_html_streaming(
+            "\r    Building [===================>       ] 94/119: gloo-file, web-sys\n   Compiling gloo-net v0.7.0",
+            &mut state,
+        );
+
+        let out = render_buffer(&state);
+        assert!(!out.contains("Building ["));
+        assert!(out.contains("Compiling gloo-net v0.7.0"));
     }
 
     #[test]
