@@ -8,10 +8,14 @@ use futures_channel::mpsc;
 use futures_util::{SinkExt, StreamExt};
 use gloo_net::websocket::{Message, futures::WebSocket};
 use kaja_web::prelude::*;
+use regex::Regex;
 use serde::Deserialize;
-use std::path::Path;
+use std::{path::Path, sync::LazyLock};
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
+
+static ANSI_CSI_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\x1B\[[0-?]*[ -/]*[@-~]").expect("valid ANSI CSI regex"));
 
 #[component("console-component")]
 struct Console {
@@ -1364,11 +1368,21 @@ fn process_build_output(component_id: &str, chunk: String) {
     }
 
     if let Some(stdout) = resp.stdout {
-        log!("action", &resp.action);
+        log!("action", &resp.action, "chunk", chunk);
 
         // an extra space is needed on powershell, add it
         let mut stdout = stdout;
-        //stdout.push_str(" ");
+
+        // powershell issue
+        let visible_stdout = ANSI_CSI_RE.replace_all(&stdout, "");
+        if !visible_stdout.ends_with(char::is_whitespace)
+            && visible_stdout
+                .chars()
+                .last()
+                .is_some_and(|c| !c.is_control())
+        {
+            stdout.push(' ');
+        }
 
         if resp.action == "SCREEN" || resp.action == "POWERLINE" {
             let rendered = match (resp.cursor_row, resp.cursor_col) {
@@ -1399,6 +1413,7 @@ fn process_build_output(component_id: &str, chunk: String) {
 
             let cursor_col = normalize_power_cursor_col(resp.action.as_str(), resp.cursor_col);
             let clear_to_eol_after_chunk = resp.action == "POWER_AUTO_COMPLETE";
+
             let rendered = {
                 let mut context = component.borrow_mut();
                 color::append_ansi_chunk_with_options(

@@ -1478,6 +1478,7 @@ dependencies = [
  "kaja-html-macro",
  "kaja-web",
  "kaja-web-component",
+ "regex",
  "serde",
  "serde-wasm-bindgen 0.6.5",
  "serde_json",

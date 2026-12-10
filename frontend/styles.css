@@ -524,8 +524,12 @@ tbody tr:last-child td {
 }
 
 .terminal-caret {
-    background: #e6edf3;
-    color: #0d1117;
+    background: #ffffff;
+    color: #000000;
+}
+
+.terminal-caret .terminal-span {
+    color: #000000;
 }
 
 .terminal-inverse {

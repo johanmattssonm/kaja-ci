@@ -10,6 +10,7 @@ crate-type = ["cdylib"]
 console_error_panic_hook = "0.1.7"
 gloo = "0.12.0"
 gloo-net = { version = "0.7", features = ["websocket"] }
+regex = "1"
 inventory = "0.3.25"
 js-sys = "0.3.107"
 

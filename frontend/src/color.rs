@@ -48,9 +48,15 @@ pub fn append_ansi_chunk_with_options(
 
     ansi_to_html_streaming(&input, state);
 
+    /* // FIXME: check in bash
     if clear_to_eol_after_chunk {
-        state.current_line_cells.truncate(state.cursor_col);
+        // Only clear when there's visible output in this chunk; pure cursor-move/control
+        // chunks (e.g. left-arrow updates) must preserve text to the right of cursor.
+        if chunk.contains('\u{001b}') || chunk.chars().any(|c| !c.is_control()) {
+            state.current_line_cells.truncate(state.cursor_col);
+        }
     }
+    */
 
     if let Some(col) = cursor_col {
         state.cursor_col = col;
