@@ -105,7 +105,7 @@ pub fn normalize_project_path(path: &Path) -> String {
 pub fn default_terminal_command() -> String {
     #[cfg(target_os = "windows")]
     {
-        return "powershell".to_string();
+        return r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string();
     }
 
     #[cfg(target_os = "macos")]

@@ -1670,6 +1670,10 @@ fn apply_git_http_workaround(program: &str, args: &[String]) -> Vec<String> {
 }
 
 fn use_powershell_mode() -> bool {
+    if cfg!(windows) {
+        return true;
+    }
+
     env::var("POWER")
         .map(|value| !value.trim().is_empty())
         .unwrap_or(false)
@@ -1774,7 +1778,12 @@ fn parse_command(
 ) -> Result<CommandBuilder, String> {
     let command = command.ok_or_else(|| "No command".to_string())?;
 
-    let mut cmd = {
+    let mut cmd = if cfg!(windows) {
+        let mut cmd = CommandBuilder::new(resolve_powershell_exe());
+        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
+        cmd.arg(command.as_str());
+        cmd
+    } else {
         let mut cmd = CommandBuilder::new("sh");
         cmd.arg("-lc");
         cmd.arg(command.as_str());
