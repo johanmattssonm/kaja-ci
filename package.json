@@ -4,8 +4,8 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build:wasm": "wasm-pack build --target web --out-dir pkg --out-name main --no-typescript",
+    "dev": "npm run build:wasm && vite",
+    "build:wasm": "wasm-pack build frontend --target web --out-dir pkg --out-name main --no-typescript",
     "build": "npm run build:wasm && vite build",
     "preview": "vite preview",
     "tauri": "tauri",

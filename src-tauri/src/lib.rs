@@ -1,4 +1,7 @@
-use tauri::{AppHandle, State};
+use std::net::TcpStream;
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Clone)]
@@ -44,6 +47,17 @@ fn generate_session_key() -> String {
     key
 }
 
+fn wait_for_backend_ready(max_attempts: usize, delay: Duration) -> bool {
+    for _ in 0..max_attempts {
+        if TcpStream::connect(("127.0.0.1", 2003)).is_ok() {
+            return true;
+        }
+        std::thread::sleep(delay);
+    }
+
+    false
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let session_key = generate_session_key();
@@ -66,6 +80,18 @@ pub fn run() {
                     eprintln!("Failed to start backend server: {err}");
                 }
             });
+
+            if wait_for_backend_ready(100, Duration::from_millis(50)) {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.navigate(
+                        "http://localhost:2003/"
+                            .parse()
+                            .expect("valid localhost url"),
+                    );
+                }
+            } else {
+                eprintln!("Backend did not become ready in time");
+            }
 
             Ok(())
         })

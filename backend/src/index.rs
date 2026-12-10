@@ -8,6 +8,8 @@ use crate::clone::{load_settings, save_settings};
 pub async fn index() -> impl Responder {
     let settings = load_settings();
 
+    println!("Loading index page");
+
     let (projects, settings_error) = match settings {
         Ok(mut settings) => {
             let previous_len = settings.projects.len();

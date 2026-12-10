@@ -60,6 +60,8 @@ struct Console {
 
 impl Component for ConsoleComponent {
     fn connected(&self) {
+        log!("Connecting ConsoleComponent");
+
         let id = self.get_id();
         let action: String = self.get_attribute("action").unwrap_or_default();
         let project: String = self.get_attribute("project").unwrap_or_default();

@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "identifier": "com.kajacode.kaja-ci",
   "build": {
-    "beforeDevCommand": "npm run build:wasm",
-    "devUrl": "http://127.0.0.1:2003",
-    "beforeBuildCommand": "npm run build:wasm",
-    "frontendDist": "../frontend/pkg"
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
@@ -16,7 +16,7 @@
         "title": "tauri-app",
         "width": 1203,
         "height": 761,
-        "url": "http://127.0.0.1:2003"
+        "url": "/"
       }
     ],
     "security": {
