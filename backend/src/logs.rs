@@ -98,8 +98,10 @@ pub async fn latest_log(params: web::Query<LogParams>) -> impl Responder {
 
 #[actix_web::get("/log/raw")]
 pub async fn latest_log_raw(params: web::Query<LogParams>) -> impl Responder {
-    if let Some(file_name) = safe_history_file_name(params.file.as_deref()) {
-        if let Some(metadata) = metadata_for_raw_file(file_name.as_str()) {
+    if let Some(raw_path) = resolve_history_raw_path(params.file.as_deref()) {
+        if let Some(file_name) = raw_path.file_name().and_then(OsStr::to_str)
+            && let Some(metadata) = metadata_for_raw_file(file_name)
+        {
             let action = params.action.as_deref().unwrap_or_default().trim();
             let should_return_combined =
                 action == "run-default" || (action.is_empty() && metadata.action == "run-default");
@@ -118,8 +120,6 @@ pub async fn latest_log_raw(params: web::Query<LogParams>) -> impl Responder {
                     .body(body);
             }
         }
-
-        let raw_path = log_base_dir().join(file_name);
 
         return match std::fs::read(raw_path.as_path()) {
             Ok(content) => HttpResponse::Ok()
@@ -589,6 +589,38 @@ fn safe_history_file_name(input: Option<&str>) -> Option<String> {
     }
 
     Some(candidate)
+}
+
+fn resolve_history_raw_path(input: Option<&str>) -> Option<std::path::PathBuf> {
+    let candidate = input?.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+
+    let normalized = candidate.replace('\\', "/").replace(' ', "+");
+    let base_dir = log_base_dir();
+
+    if let Some(file_name) = safe_history_file_name(Some(normalized.as_str())) {
+        return Some(base_dir.join(file_name));
+    }
+
+    if !normalized.ends_with(".raw") {
+        return None;
+    }
+
+    let prefix = ".kaja-ci/logs/";
+    let lowered = normalized.to_ascii_lowercase();
+
+    if !lowered.starts_with(prefix) {
+        return None;
+    }
+
+    let rest = &normalized[prefix.len()..];
+    if rest.is_empty() || rest.contains('/') {
+        return None;
+    }
+
+    Some(base_dir.join(rest))
 }
 
 fn raw_file_name(raw_file: &str) -> &str {

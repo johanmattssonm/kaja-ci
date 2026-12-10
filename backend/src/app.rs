@@ -367,6 +367,13 @@ impl AppData {
             .or_default()
             .extend_from_slice(output);
 
+        if !self.task_history_files.contains_key(key)
+            && let Some((action, project)) = key.split_once('-')
+            && let Some(files) = create_history_files(key, action, project, None)
+        {
+            self.task_history_files.insert(key.to_string(), files);
+        }
+
         if let Some(files) = self.task_history_files.get(key) {
             append_output_to_raw_file(files.raw_path.as_path(), output);
         }

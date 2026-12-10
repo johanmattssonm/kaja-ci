@@ -1092,6 +1092,7 @@ async fn attach_to_powershell_session(
     actix_web::rt::spawn(async move {
         let mut state = TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
         let mut utf8_pending = Vec::new();
+        let mut exit_status: Option<&'static str> = None;
 
         loop {
             let blocking_task_key = attached_task_key.clone();
@@ -1110,8 +1111,18 @@ async fn attach_to_powershell_session(
                 continue;
             }
 
+            if output.contains("OK. Exited with code: 0") {
+                exit_status = Some("SUCCESS");
+            } else if output.contains("OK. Exited with code:") {
+                exit_status = Some("FAILED");
+            }
+
             state.feed(output.as_str());
             send_powerline(&mut attached_session, &state, output.as_str()).await;
+        }
+
+        if let Some(status) = exit_status {
+            send_status(&mut attached_session, status).await;
         }
     });
 
@@ -1254,7 +1265,13 @@ async fn process_attach_action(
             .and_then(|metadata| match metadata.status.as_str() {
                 "success" => Some("SUCCESS"),
                 "fail" | "failed" => Some("FAILED"),
-                "running" => Some("RUNNING"),
+                "running" => {
+                    if app.task_is_running(task_key.as_str()) {
+                        Some("RUNNING")
+                    } else {
+                        Some("FAILED")
+                    }
+                }
                 _ => None,
             });
 
@@ -1361,7 +1378,7 @@ async fn send_stdout_for_task(session: &mut Session, task_key: &str, line: &str)
     send_stdout(session, line).await;
 }
 
-async fn send_status(session: &mut Session, line: &str) {
+pub async fn send_status(session: &mut Session, line: &str) {
     let action = ActionResponse {
         stdout: None,
         action: "STATUS".to_string(),

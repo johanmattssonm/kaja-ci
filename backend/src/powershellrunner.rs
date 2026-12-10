@@ -1,13 +1,10 @@
-use crate::app::{APP_DATA, PowerChannels};
-use crate::clone::{
-    clone_target_dir_from_command, ensure_project_ci_defaults, ensure_project_in_settings,
-};
+use crate::app::{APP_DATA, PowerChannels, TaskHistoryMetadata, log_base_dir};
 use crate::runner::TERMINAL_PTY_ROWS;
-use crate::runner::{RunTaskError, start_detached_task_with_requested_key};
-use crate::runner::{TERMINAL_PTY_COLS, handle_detached_action_exit};
+use crate::runner::{RunTaskError, TERMINAL_PTY_COLS, start_detached_task_with_requested_key};
+use chrono::{Local, SecondsFormat};
 use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
 use std::{
-    env,
+    env, fs,
     io::{Read, Write},
     path::PathBuf,
     sync::{Arc, Mutex, RwLock as StdRwLock, atomic::AtomicU64, mpsc},
@@ -45,7 +42,15 @@ pub fn power_out(task_key: &str) -> Option<Vec<u8>> {
     };
 
     let rx = output_rx.lock().ok()?;
-    rx.recv().ok()
+    let output = rx.recv().ok()?;
+
+    if !output.is_empty()
+        && let Ok(mut app) = APP_DATA.try_write()
+    {
+        app.append_task_history(task_key, output.as_slice());
+    }
+
+    Some(output)
 }
 
 pub async fn main_powershell_for_task(
@@ -71,11 +76,23 @@ pub async fn main_powershell_for_task(
     let command = command.to_string();
     let folder = folder.to_string();
 
-    thread::spawn(move || {
-        if let Err(err) = run_in_powershell(input_rx, output_tx, &command, &folder) {
-            eprintln!("[main_powershell_for_task] run_in_powershell error: {err}");
-        }
-    });
+    let task_key_owned = task_key.to_string();
+
+    thread::spawn(
+        move || match run_in_powershell(input_rx, output_tx, &command, &folder) {
+            Ok(ok) => {
+                if let Ok(mut app) = APP_DATA.try_write() {
+                    let _ = app.drop_task_by_key_with_status(task_key_owned.as_str(), Some(ok));
+                }
+            }
+            Err(err) => {
+                eprintln!("[main_powershell_for_task] run_in_powershell error: {err}");
+                if let Ok(mut app) = APP_DATA.try_write() {
+                    let _ = app.drop_task_by_key_with_status(task_key_owned.as_str(), Some(false));
+                }
+            }
+        },
+    );
 
     Ok(())
 }
@@ -87,6 +104,12 @@ pub async fn main_powershell_detached(
     folder: &str,
     raw_history_file_name: Option<String>,
 ) -> Result<String, RunTaskError> {
+    ensure_powershell_history_file(
+        requested_task_key,
+        action_name,
+        folder,
+        raw_history_file_name.as_deref(),
+    );
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
 
@@ -163,25 +186,18 @@ pub async fn main_powershell_detached(
     }
 
     let detached_task_key = task_key.clone();
-    let detached_action_name = action_name.to_string();
-    let detached_command = command.to_string();
-    let detached_folder = folder.to_string();
 
     thread::spawn(move || {
         match run_in_powershell_io(input_rx, output_tx, child.clone(), reader, writer, slave) {
-            Ok(true) => {
-                handle_detached_action_exit(
-                    detached_task_key,
-                    stdout_tx,
-                    child,
-                    detached_action_name,
-                    detached_folder,
-                    Some(detached_command),
-                );
+            Ok(ok) => {
+                let mut app = APP_DATA.blocking_write();
+                let _ = app.drop_task_by_key_with_status(detached_task_key.as_str(), Some(ok));
             }
-            Ok(false) => {}
             Err(err) => {
                 eprintln!("[main_powershell_detached] run loop error: {err}");
+
+                let mut app = APP_DATA.blocking_write();
+                let _ = app.drop_task_by_key_with_status(detached_task_key.as_str(), Some(false));
             }
         }
     });
@@ -371,7 +387,7 @@ pub fn run_in_powershell(
     output_tx: mpsc::Sender<Vec<u8>>,
     command: &str,
     folder: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let pty = native_pty_system();
     let pair = pty.openpty(PtySize {
         rows: TERMINAL_PTY_ROWS,
@@ -405,7 +421,7 @@ pub fn run_in_powershell(
     let writer = pair.master.take_writer()?;
     let slave = pair.slave;
 
-    let _ = run_in_powershell_io(
+    let ok = run_in_powershell_io(
         input_rx,
         output_tx,
         Arc::new(StdRwLock::new(child)),
@@ -414,7 +430,7 @@ pub fn run_in_powershell(
         slave,
     )?;
 
-    Ok(())
+    Ok(ok)
 }
 
 pub fn resolve_full_path_to_shell() -> String {
@@ -611,6 +627,83 @@ fn normalize_windows_extended_keys(
     }
 
     out
+}
+
+fn ensure_powershell_history_file(
+    task_key: &str,
+    action_name: &str,
+    project_folder: &str,
+    raw_history_file_name: Option<&str>,
+) {
+    let base_dir = log_base_dir();
+    if let Err(err) = fs::create_dir_all(base_dir.as_path()) {
+        eprintln!(
+            "[powershellrunner] failed to create history directory {}: {}",
+            base_dir.display(),
+            err
+        );
+        return;
+    }
+
+    let datestamp = Local::now().format("%Y%m%dT%H%M%S%.3f%z").to_string();
+    let raw_file_name = raw_history_file_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(ToString::to_string)
+        .unwrap_or_else(|| format!("{}.raw", datestamp));
+    let raw_path = base_dir.join(raw_file_name);
+    let meta_path = base_dir.join(format!("{}.json", datestamp));
+
+    if let Err(err) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(raw_path.as_path())
+    {
+        eprintln!(
+            "[powershellrunner] failed to create/open raw history file {}: {}",
+            raw_path.display(),
+            err
+        );
+        return;
+    }
+
+    let metadata = TaskHistoryMetadata {
+        datestamp,
+        task_key: task_key.to_string(),
+        project: project_folder.to_string(),
+        action: action_name.to_string(),
+        status: "running".to_string(),
+        started_at: Local::now().to_rfc3339_opts(SecondsFormat::Secs, false),
+        finished_at: None,
+        raw_file: raw_path.to_string_lossy().to_string(),
+        branch: String::new(),
+        latest_built_commit: String::new(),
+    };
+
+    let serialized = match serde_json::to_string_pretty(&metadata) {
+        Ok(value) => value,
+        Err(err) => {
+            eprintln!(
+                "[powershellrunner] failed to serialize history metadata for {}: {}",
+                task_key, err
+            );
+            return;
+        }
+    };
+
+    if let Err(err) = fs::write(meta_path.as_path(), serialized) {
+        eprintln!(
+            "[powershellrunner] failed to write history metadata {}: {}",
+            meta_path.display(),
+            err
+        );
+        return;
+    }
+
+    if let Ok(mut app) = APP_DATA.try_write() {
+        app.task_history_metadata
+            .insert(task_key.to_string(), metadata);
+    }
 }
 
 fn strip_cpr_queries(input: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {

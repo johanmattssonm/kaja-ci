@@ -1,10 +1,6 @@
 use serde::*;
 use std::collections::HashMap;
 
-fn default_terminal_command() -> String {
-    "screen -x kaja-$(hostname)".to_string()
-}
-
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize, Debug, Default, Clone)]
 pub struct Action {
@@ -155,8 +151,8 @@ impl Default for BuildCommands {
             test: None,
             release: None,
             clean: None,
-            terminal: Some(default_terminal_command()),
-            base_shell: Some(default_terminal_command()),
+            terminal: None,
+            base_shell: None,
             custom_comands: None,
             scheduled_runs: None,
             tasks: None,
