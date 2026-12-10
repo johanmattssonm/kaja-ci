@@ -1,53 +1,92 @@
+use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-#[allow(dead_code)]
-fn build_windows() {
-    println!("cargo:rerun-if-changed=../frontend/src");
-    println!("cargo:rerun-if-changed=../frontend/Cargo.toml");
-
-    println!("cargo:rerun-if-changed=../frontend/build.ps1");
-    println!("cargo:rerun-if-changed=../frontend/main.js");
-    println!("cargo:rerun-if-changed=../frontend/styles.css");
-
-    let frontend_dir = Path::new("../frontend");
-    let status = Command::new("powershell.exe")
-        .args(["-ExecutionPolicy", "Bypass", "-File", "build.ps1"])
-        .current_dir(frontend_dir)
-        .status()
-        .expect("Failed to run frontend/build.ps1");
-
-    if !status.success() {
-        panic!("Frontend build failed while running frontend/build.ps1");
+fn track_changes(path: &Path) {
+    if path.is_file() {
+        println!("cargo:rerun-if-changed={}", path.display());
+        return;
     }
+
+    if path.is_dir() {
+        println!("cargo:rerun-if-changed={}", path.display());
+
+        let entries = fs::read_dir(path)
+            .unwrap_or_else(|e| panic!("Failed to read directory {}: {e}", path.display()));
+
+        for entry in entries {
+            let entry = entry.unwrap_or_else(|e| {
+                panic!("Failed to read entry in directory {}: {e}", path.display())
+            });
+            track_changes(&entry.path());
+        }
+        return;
+    }
+
+    panic!("Path does not exist: {}", path.display());
 }
 
-#[allow(dead_code)]
-fn build_nix() {
-    println!("cargo:rerun-if-changed=../frontend/src");
-    println!("cargo:rerun-if-changed=../frontend/Cargo.toml");
-    println!("cargo:rerun-if-changed=../frontend/build.sh");
-    println!("cargo:rerun-if-changed=../frontend/main.js");
-    println!("cargo:rerun-if-changed=../frontend/styles.css");
+fn build_frontend() {
+    track_changes(Path::new("../frontend/src"));
+    track_changes(Path::new("../frontend/Cargo.toml"));
+    track_changes(Path::new("../frontend/main.js"));
+    track_changes(Path::new("../frontend/styles.css"));
 
     let frontend_dir = Path::new("../frontend");
-    let status = Command::new("sh")
-        .arg("build.sh")
+    println!(
+        "cargo:warning=Building wasm frontend in {}",
+        frontend_dir.display()
+    );
+
+    let status = Command::new("wasm-pack")
+        .args([
+            "build",
+            "--release",
+            "--target",
+            "web",
+            "--out-dir",
+            "pkg",
+            "--out-name",
+            "kajaci",
+            "--no-typescript",
+        ])
         .current_dir(frontend_dir)
         .status()
-        .expect("Failed to run frontend/build.sh");
+        .expect("Failed to run wasm-pack for frontend build");
 
     if !status.success() {
-        panic!("Frontend build failed while running frontend/build.sh");
+        panic!("Frontend wasm build failed while running wasm-pack");
     }
+
+    let pkg_dir = frontend_dir.join("pkg");
+    fs::create_dir_all(&pkg_dir)
+        .unwrap_or_else(|e| panic!("Failed to create {}: {e}", pkg_dir.display()));
+
+    let main_js_src = frontend_dir.join("main.js");
+    let styles_css_src = frontend_dir.join("styles.css");
+    let main_js_dst = pkg_dir.join("main.js");
+    let styles_css_dst = pkg_dir.join("styles.css");
+
+    fs::copy(&main_js_src, &main_js_dst).unwrap_or_else(|e| {
+        panic!(
+            "Failed to copy {} to {}: {e}",
+            main_js_src.display(),
+            main_js_dst.display()
+        )
+    });
+    fs::copy(&styles_css_src, &styles_css_dst).unwrap_or_else(|e| {
+        panic!(
+            "Failed to copy {} to {}: {e}",
+            styles_css_src.display(),
+            styles_css_dst.display()
+        )
+    });
+
+    println!("cargo:warning=Frontend wasm build complete");
 }
 
 fn main() {
-    #[cfg(target_os = "windows")]
-    build_windows();
-
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    build_nix();
+    build_frontend();
 
     // Backend is built by Cargo automatically through the path dependency:
     // kaja-ci-backend = { path = "../backend" }

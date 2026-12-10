@@ -366,6 +366,12 @@ fn load_latest_raw_log(component_id: String, project: String, file: String, log_
             }
         };
 
+        let output_with_x = output
+            .lines()
+            .map(|line| format!("{line}x"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
         let output_id = format!("{}-output", component_id);
 
         if let Some(element) = get_element_by_id(output_id.as_str()) {
@@ -375,13 +381,17 @@ fn load_latest_raw_log(component_id: String, project: String, file: String, log_
                 let rendered = {
                     let mut context = component.borrow_mut();
                     context.ansi_render_state = None;
-                    color::append_ansi_chunk(&mut context.ansi_render_state, output.as_str(), None)
+                    color::append_ansi_chunk(
+                        &mut context.ansi_render_state,
+                        output_with_x.as_str(),
+                        None,
+                    )
                 };
 
                 element.set_inner_html(rendered.as_str());
                 element.set_scroll_top(element.scroll_height());
             } else {
-                element.set_text_content(Some(output.as_str()));
+                element.set_text_content(Some(output_with_x.as_str()));
                 element.set_scroll_top(element.scroll_height());
             }
         }
@@ -1354,6 +1364,12 @@ fn process_build_output(component_id: &str, chunk: String) {
     }
 
     if let Some(stdout) = resp.stdout {
+        log!("action", &resp.action);
+
+        // an extra space is needed on powershell, add it
+        let mut stdout = stdout;
+        //stdout.push_str(" ");
+
         if resp.action == "SCREEN" || resp.action == "POWERLINE" {
             let rendered = match (resp.cursor_row, resp.cursor_col) {
                 (Some(row), Some(col)) => {
