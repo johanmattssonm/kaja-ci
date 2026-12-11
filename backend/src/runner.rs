@@ -1870,7 +1870,7 @@ async fn unregister_process(action: &Action) {
         .drop_task(Some(action.action.clone()), action.folder.clone());
 }
 
-fn wait_for_exit(
+pub(crate) fn wait_for_exit(
     process: Arc<StdRwLock<Box<dyn Child + Send + Sync>>>,
 ) -> std::io::Result<portable_pty::ExitStatus> {
     loop {

@@ -2,7 +2,7 @@ use crate::app::{APP_DATA, PowerChannels, TaskHistoryMetadata, log_base_dir};
 use crate::runner::TERMINAL_PTY_ROWS;
 use crate::runner::{
     RunTaskError, TERMINAL_PTY_COLS, handle_detached_action_exit,
-    start_detached_task_with_requested_key,
+    start_detached_task_with_requested_key, wait_for_exit,
 };
 use chrono::{Local, SecondsFormat};
 use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
@@ -406,10 +406,7 @@ fn run_in_powershell_io(
 
     let (child_exit_tx, child_exit_rx) = mpsc::channel::<bool>();
     let child_wait_thread = thread::spawn(move || {
-        let status = child
-            .write()
-            .ok()
-            .and_then(|mut process| process.wait().ok());
+        let status = wait_for_exit(child).ok();
         let ok = status.as_ref().is_some_and(|exit| exit.exit_code() == 0);
         let exit_message = match status.as_ref() {
             Some(exit) => format!("OK. Exited with code: {}\n", exit.exit_code()),
