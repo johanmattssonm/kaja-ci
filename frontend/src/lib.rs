@@ -2,7 +2,6 @@ use kaja_web::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
 
-mod auth;
 mod buildstatus;
 mod color;
 mod consolecomponent;
@@ -112,9 +111,6 @@ pub fn init() {
     console_error_panic_hook::set_once();
 
     spawn_local(async {
-        let _ = crate::auth::session_key().await;
-        crate::auth::bootstrap_session().await;
-
         init_callbacks();
         update_project_folder_picker_visibility();
     });

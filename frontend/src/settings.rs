@@ -1,7 +1,4 @@
-use crate::{
-    auth,
-    rest::{BuildCommands, CustomCommand, ScheduledRun},
-};
+use crate::rest::{BuildCommands, CustomCommand, ScheduledRun};
 
 use gloo_net::http::Request;
 use kaja_web::prelude::*;
@@ -586,7 +583,7 @@ async fn save_settings(id: String) {
     let save_started_at = js_sys::Date::now();
 
     let endpoint = format!("/save-settings?project={}", project);
-    let request = auth::with_auth_header(Request::post(endpoint.as_str())).await;
+    let request = Request::post(endpoint.as_str());
     let result = match request.json(&settings) {
         Ok(request) => request.send().await,
         Err(_) => {

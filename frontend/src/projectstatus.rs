@@ -1,4 +1,3 @@
-use crate::auth;
 use crate::buildstatus::render_build_status_error;
 use crate::rest::{BuildCommands, CustomCommand};
 use kaja_web::prelude::*;
@@ -385,8 +384,6 @@ impl ProjectStatusComponent {
 
 #[callback("goTo")]
 async fn go_to(url: String) {
-    auth::bootstrap_session().await;
-
     let Some(window) = web_sys::window() else {
         return;
     };
@@ -407,7 +404,7 @@ async fn run_all(project: String) {
         js_sys::encode_uri_component(project.as_str())
     );
 
-    let response = match auth::get(endpoint.as_str()).await {
+    let response = match gloo_net::http::Request::get(endpoint.as_str()).send().await {
         Ok(response) => response,
         Err(_) => {
             render_build_status_error(project.as_str(), "Failed to run all tasks.");
@@ -462,7 +459,7 @@ async fn load_settings(project: &str) -> Option<BuildCommands> {
         js_sys::encode_uri_component(project)
     );
 
-    let response = match auth::get(endpoint.as_str()).await {
+    let response = match gloo_net::http::Request::get(endpoint.as_str()).send().await {
         Ok(response) => response,
         Err(_) => {
             gloo::console::error!("Failed to load settings.");
@@ -490,7 +487,7 @@ async fn load_settings(project: &str) -> Option<BuildCommands> {
 async fn load_branch(project: &str) -> String {
     let endpoint = format!("/branch?project={}", js_sys::encode_uri_component(project));
 
-    let response = match auth::get(endpoint.as_str()).await {
+    let response = match gloo_net::http::Request::get(endpoint.as_str()).send().await {
         Ok(response) => response,
         Err(_) => {
             gloo::console::error!("Failed to load branch.");

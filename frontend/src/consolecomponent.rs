@@ -1,7 +1,4 @@
-use crate::{
-    auth,
-    rest::{Action, ActionResponse},
-};
+use crate::rest::{Action, ActionResponse};
 
 use super::color;
 use futures_channel::mpsc;
@@ -313,7 +310,7 @@ fn load_latest_raw_log(component_id: String, project: String, file: String, log_
             return;
         };
 
-        let response = match auth::get(endpoint.as_str()).await {
+        let response = match gloo_net::http::Request::get(endpoint.as_str()).send().await {
             Ok(response) => response,
             Err(_) => {
                 try_inner_text("#status", "Failed to load log output.");
@@ -439,7 +436,8 @@ async fn abort_task(
         return Ok(AbortReason::NoTaskKey);
     };
 
-    let response = auth::post(endpoint.as_str())
+    let response = gloo_net::http::Request::post(endpoint.as_str())
+        .send()
         .await
         .map_err(|_| "Failed to send abort request.".to_string())?;
 
@@ -541,7 +539,10 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
     }
 
     log!("start task post");
-    let response = match auth::post(endpoint.as_str()).await {
+    let response = match gloo_net::http::Request::post(endpoint.as_str())
+        .send()
+        .await
+    {
         Ok(response) => response,
         Err(_) => {
             try_inner_text("#status", "Failed to start task");
@@ -748,7 +749,7 @@ struct LatestLogResponse {
 }
 
 async fn fetch_running_builder_task_key(action: &str, project: &str) -> Option<String> {
-    let response = auth::get("/status").await.ok()?;
+    let response = gloo_net::http::Request::get("/status").send().await.ok()?;
     let body = response.text().await.ok()?;
     let status: StatusResponse = serde_json::from_str(body.as_str()).ok()?;
 
@@ -773,7 +774,10 @@ async fn fetch_latest_log_response(action: &str, project: &str) -> Option<Latest
         url_encode(action)
     );
 
-    let response = auth::get(endpoint.as_str()).await.ok()?;
+    let response = gloo_net::http::Request::get(endpoint.as_str())
+        .send()
+        .await
+        .ok()?;
     let body = response.text().await.ok()?;
     let payload = serde_json::from_str::<LatestLogResponse>(body.as_str()).ok()?;
 
@@ -869,8 +873,6 @@ fn is_active_console_connection(component_id: &str, task_key: &str, connection_i
 }
 
 async fn connect_console_view(id: String, task_key: String, connection_id: String) {
-    auth::bootstrap_session().await;
-
     let ws = WebSocket::open("ws://127.0.0.1:2003/runner");
 
     if ws.is_err() {
