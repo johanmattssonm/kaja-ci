@@ -1,11 +1,37 @@
 use actix_web::http::header::ContentType;
 use actix_web::{HttpResponse, Responder, web};
 
+use crate::app::APP_DATA;
 use crate::runner::{RunGetParams, RunTaskError, start_run_task};
+
+async fn print_running_tasks_log(context: &str) {
+    let app = APP_DATA.read().await;
+
+    let running_tasks: Vec<String> = app
+        .tasks
+        .iter()
+        .filter_map(|(task_key, _)| {
+            app.task_is_running(task_key.as_str())
+                .then_some(task_key.clone())
+        })
+        .collect();
+
+    if running_tasks.is_empty() {
+        println!("[{context}] running tasks: none");
+        return;
+    }
+
+    println!(
+        "[{context}] running tasks ({}): {}",
+        running_tasks.len(),
+        running_tasks.join(", ")
+    );
+}
 
 #[actix_web::get("/run")]
 pub async fn run(params: web::Query<RunGetParams>) -> impl Responder {
     println!("/run {0}", params.task_key);
+    print_running_tasks_log("/run").await;
 
     let task = start_run_task(
         params.project.clone(),
@@ -14,6 +40,12 @@ pub async fn run(params: web::Query<RunGetParams>) -> impl Responder {
         None,
     )
     .await;
+
+    if task.is_err() {
+        println!("Failed to start task.");
+    } else {
+        println!("Started {}", task.as_ref().unwrap());
+    }
 
     match task {
         Ok(task_key) => {

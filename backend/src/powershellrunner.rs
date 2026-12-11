@@ -180,6 +180,8 @@ pub async fn main_powershell_detached(
         })
         .map_err(|err| RunTaskError::Internal(format!("Failed to allocate PTY: {err}")))?;
 
+    child_cmd.env("KAJA_TERMINAL_SESSION", requested_task_key);
+
     let child = pair.slave.spawn_command(child_cmd).map_err(|err| {
         RunTaskError::Internal(format!("Failed to start powershell session: {err}"))
     })?;
@@ -315,6 +317,9 @@ fn run_in_powershell_io(
 ) -> anyhow::Result<bool> {
     let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
     let output_tx_for_exit = output_tx.clone();
+
+    let startup_banner = b"[CI] shell starting...\r\n".to_vec();
+    let _ = output_tx.send(startup_banner);
 
     let pty_output_thread = thread::spawn(move || {
         let mut buf = [0u8; 1024];

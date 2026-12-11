@@ -1083,6 +1083,17 @@ async fn attach_to_powershell_session(
     stdin_state: Arc<Mutex<BuildInputState>>,
     task_key: &str,
 ) -> bool {
+    {
+        let app = APP_DATA.read().await;
+        let Some(task) = app.tasks.get(task_key) else {
+            return false;
+        };
+
+        if task.power_channels.is_none() {
+            return false;
+        }
+    }
+
     send_status(session, "RUNNING").await;
     flush_pending_powershell_stdin(task_key, stdin_state).await;
 
