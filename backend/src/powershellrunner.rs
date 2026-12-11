@@ -55,6 +55,12 @@ pub fn abort_task(task_key: &str) -> anyhow::Result<()> {
         .kill()
         .map_err(|err| anyhow::anyhow!("failed to kill task {task_key}: {err}"))?;
 
+    let exit_code = command
+        .wait()
+        .map_err(|err| anyhow::anyhow!("failed waiting for task {task_key} to exit: {err}"))?;
+
+    eprintln!("[abort_task] task {task_key} exited with code: {exit_code}");
+
     Ok(())
 }
 

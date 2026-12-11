@@ -35,13 +35,17 @@ fn resolve_task_key(app: &AppData, params: &AbortParams) -> Option<String> {
 }
 
 async fn abort_with_params(params: AbortParams) -> HttpResponse {
-    let mut app = APP_DATA.write().await;
+    let task_key = {
+        let app = APP_DATA.read().await;
 
-    let Some(task_key) = resolve_task_key(&app, &params) else {
-        return HttpResponse::InternalServerError().json(serde_json::json!({
-            "ok": false,
-            "message": "No matching running task found."
-        }));
+        let Some(task_key) = resolve_task_key(&app, &params) else {
+            return HttpResponse::InternalServerError().json(serde_json::json!({
+                "ok": false,
+                "message": "No matching running task found."
+            }));
+        };
+
+        task_key
     };
 
     if let Err(err) = powershellrunner::abort_task(task_key.as_str()) {
@@ -51,11 +55,12 @@ async fn abort_with_params(params: AbortParams) -> HttpResponse {
         }));
     }
 
+    let mut app = APP_DATA.write().await;
     let _ = app.drop_task_by_key(task_key.as_str());
 
     HttpResponse::Ok().json(serde_json::json!({
         "ok": true,
-        "task_key": task_key
+        "message": format!("Task {task_key} aborted.")
     }))
 }
 
