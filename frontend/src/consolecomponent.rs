@@ -806,7 +806,7 @@ async fn ensure_builder_task_connected(action: &str, project: &str) {
         return;
     }
 
-    if action != "clean" && show_latest_history_for_action(action, project, id.as_str()).await {
+    if show_latest_history_for_action(action, project, id.as_str()).await {
         return;
     }
 
