@@ -937,8 +937,21 @@ pub async fn websocket(
     Ok(response)
 }
 
+fn normalize_project_folder(path: &str) -> PathBuf {
+    let mut normalized = path.trim().to_string();
+
+    // Accept Windows paths where URL/JSON encoding accidentally used '/'.
+    // Example: C:/Users/johan/.kaja-ci/projects/kaja-web
+    #[cfg(windows)]
+    {
+        normalized = normalized.replace('/', "\\");
+    }
+
+    PathBuf::from(normalized)
+}
+
 fn folder_exists(path: &str) -> bool {
-    let path = PathBuf::from(path);
+    let path = normalize_project_folder(path);
 
     if !path.is_dir() {
         return false;
@@ -2042,6 +2055,15 @@ pub fn handle_detached_action_exit(
                                 &stdout_tx,
                                 format!("Failed to save project in settings: {err}\n"),
                             );
+                        } else {
+                            match crate::clone::load_settings() {
+                                Ok(settings) => {
+                                    println!("{:?}", settings);
+                                }
+                                Err(err) => {
+                                    eprintln!("No settings.")
+                                }
+                            }
                         }
 
                         if let Err(err) = ensure_project_ci_defaults(target_dir.as_path()) {
@@ -2217,7 +2239,10 @@ async fn start_detached_action(
         return Err(RunTaskError::NoCommandConfigured(action_name.to_string()));
     }
 
-    let task_key = build_detached_task_key(action_name, project_folder.as_str());
+    let normalized_project_folder = normalize_project_folder(project_folder.as_str());
+    let normalized_project_folder = normalized_project_folder.to_string_lossy().to_string();
+
+    let task_key = build_detached_task_key(action_name, normalized_project_folder.as_str());
     let existing_task_key = check_requested_task_state(action_name, task_key.as_str()).await?;
 
     if let Some(existing_task_key) = existing_task_key {
@@ -2229,7 +2254,7 @@ async fn start_detached_action(
     let action = Action {
         action: action_name.clone(),
         command,
-        folder: Some(project_folder.clone()),
+        folder: Some(normalized_project_folder.clone()),
         stdin: None,
         task_key: Some(task_key.clone()),
     };
@@ -2244,7 +2269,7 @@ async fn start_detached_action(
     start_detached_action_nix(
         task_key.as_str(),
         action_name.as_str(),
-        project_folder.as_str(),
+        normalized_project_folder.as_str(),
         raw_history_file_name,
         action,
     )

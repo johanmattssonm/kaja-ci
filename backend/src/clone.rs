@@ -35,7 +35,10 @@ pub fn load_settings() -> Result<AppSettings, String> {
     let settings_path = kaja_ci_settings_path()?;
 
     if !settings_path.exists() {
-        std::fs::write(settings_path.as_path(), "{}")
+        let content = serde_json::to_string_pretty(&AppSettings::default())
+            .map_err(|err| format!("Failed to serialize default settings: {err}"))?;
+
+        std::fs::write(settings_path.as_path(), content)
             .map_err(|err| format!("Failed to write {}: {err}", settings_path.display()))?;
         return Ok(AppSettings::default());
     }
@@ -345,7 +348,7 @@ pub(crate) fn clone_page(params: &CloneParams, compact: bool) -> HttpResponse {
                         }
                     </rust>
 
-                    <console-component project="$project" action="clone" command="$clone_command" clone_target="$clone_target" auto_start="$auto_start"></console-component>
+                    <console-component project="$project" action="clone" command="$clone_command" clone_target="$clone_target"></console-component>
                 </main>
             </body>
         </html>

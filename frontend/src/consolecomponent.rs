@@ -83,17 +83,6 @@ impl Component for ConsoleComponent {
             return;
         }
 
-        if action == "terminal" {
-            if project.is_empty() {
-                return;
-            }
-
-            spawn_local(async move {
-                connect_terminal(project).await;
-            });
-            return;
-        }
-
         if action == "log" {
             if project.is_empty() && file.is_empty() {
                 return;
@@ -150,7 +139,7 @@ impl Component for ConsoleComponent {
         }
 
         spawn_local(async move {
-            if !abort_task(Some(task_key.as_str()), None).await {
+            if abort_task(Some(task_key.as_str()), None).await.is_err() {
                 gloo::console::error!("Failed to abort task on console disconnect.", task_key);
             }
         });
@@ -280,15 +269,13 @@ impl ConsoleComponent {
                 }
             </rust>
             <p>Task: $(action)</p>
-            <pre id="$(id)-output" class="$(output_class)" tabindex="0">
-                <rust>
-                    if show_connect_button {
-                        <markup>
-                            <button class="terminal-connect-button" data-project="$(project)" onclick="connectTerminal(this.dataset.project)">Connect</button>
-                        </markup>
-                    }
-                </rust>
-            </pre>
+
+            <button>Rerun Task</button>
+            <button>Show Log</button>
+            <button>Abort Task</button>
+
+            <pre id="$(id)-output" class="$(output_class)" tabindex="0"></pre>
+
             <rust>
                 if action == "log" {
                     <markup>
@@ -467,15 +454,31 @@ fn ensure_abort_on_exit_handlers() {
     }
 }
 
-async fn abort_task(task_key: Option<&str>, project: Option<&str>) -> bool {
+async fn abort_task(
+    task_key: Option<&str>,
+    project: Option<&str>,
+) -> std::result::Result<AbortReason, String> {
     let Some(endpoint) = abort_endpoint(task_key, project) else {
-        return false;
+        return Ok(AbortReason::NoTaskKey);
     };
 
-    match auth::post(endpoint.as_str()).await {
-        Ok(response) => response.ok(),
-        Err(_) => false,
+    let response = auth::post(endpoint.as_str())
+        .await
+        .map_err(|_| "Failed to send abort request.".to_string())?;
+
+    let response_ok = response.ok();
+    let payload: AbortResponse = response
+        .json()
+        .await
+        .map_err(|_| "Failed to parse abort response.".to_string())?;
+
+    if !response_ok || !payload.ok {
+        return Err(payload
+            .message
+            .unwrap_or_else(|| "Abort failed.".to_string()));
     }
+
+    Ok(payload.reason.unwrap_or(AbortReason::Aborted))
 }
 
 fn console_task_has_exited() -> bool {
@@ -494,19 +497,42 @@ async fn abort_current_task(project: String) {
         get_element("console-component").and_then(|component| component.get_attribute("task_key"));
     let task_key = task_key.filter(|value| !value.is_empty());
 
-    let aborted = if let Some(task_key) = task_key {
+    let abort_result = if let Some(task_key) = task_key {
         abort_task(Some(task_key.as_str()), None).await
     } else {
         abort_task(None, Some(project.as_str())).await
     };
 
-    if !aborted {
-        try_inner_text("#save-status", "Failed to abort task.");
-    } else if let Some(component) = get_element("console-component") {
-        if component.set_attribute("task_key", "").is_err() {
-            gloo::console::error!("Failed to clear task_key attribute on console component.");
+    match abort_result {
+        Ok(_reason) => {
+            if let Some(component) = get_element("console-component")
+                && component.set_attribute("task_key", "").is_err()
+            {
+                gloo::console::error!("Failed to clear task_key attribute on console component.");
+            }
+        }
+        Err(err) => {
+            try_inner_text("#save-status", err.as_str());
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AbortReason {
+    Aborted,
+    TaskNotFound,
+    NotRunning,
+    AlreadyExited,
+    NoTaskKey,
+    InternalError,
+}
+
+#[derive(Deserialize)]
+struct AbortResponse {
+    ok: bool,
+    reason: Option<AbortReason>,
+    message: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -602,55 +628,6 @@ fn task_href(task_key: &str, project: &str) -> String {
             url_encode(custom)
         ),
     }
-}
-
-#[callback("connectTerminal")]
-async fn connect_terminal(project: String) {
-    let Some(console) = get_element("console-component") else {
-        gloo::console::error!("No console component found.");
-        return;
-    };
-
-    let existing_task_key = console
-        .get_attribute("task_key")
-        .filter(|value| !value.is_empty());
-
-    if let Some(task_key) = existing_task_key {
-        if !abort_task(Some(task_key.as_str()), None).await {
-            try_inner_text("#save-status", "Failed to abort existing terminal session.");
-            return;
-        }
-    }
-
-    let Some(task_key) = start_task(project.as_str(), "terminal", None).await else {
-        gloo::console::error!("Failed to start terminal.");
-        return;
-    };
-
-    let console_id = console
-        .get_attribute("id")
-        .unwrap_or_else(|| "console-component".to_string());
-
-    if console
-        .set_attribute("task_key", task_key.as_str())
-        .is_err()
-    {
-        gloo::console::error!("Failed to set task_key attribute on terminal console.");
-    }
-
-    if console.set_attribute("task_exited", "false").is_err() {
-        gloo::console::error!("Failed to set task_exited attribute on terminal console.");
-    }
-
-    if console.set_attribute("connect", task_key.as_str()).is_err() {
-        gloo::console::error!("Failed to set connect attribute on terminal console.");
-    }
-
-    if console.set_attribute("has_connected", "true").is_err() {
-        gloo::console::error!("Failed to set has_connected attribute on terminal console.");
-    }
-
-    focus_console_output(&console_id);
 }
 
 #[callback("exportLogPlainText")]

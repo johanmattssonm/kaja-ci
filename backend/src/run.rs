@@ -41,8 +41,8 @@ pub async fn run(params: web::Query<RunGetParams>) -> impl Responder {
     )
     .await;
 
-    if task.is_err() {
-        println!("Failed to start task.");
+    if let Err(err) = &task {
+        println!("Failed to start task: {err}");
     } else {
         println!("Started {}", task.as_ref().unwrap());
     }

@@ -1,6 +1,9 @@
 use crate::app::{APP_DATA, PowerChannels, TaskHistoryMetadata, log_base_dir};
 use crate::runner::TERMINAL_PTY_ROWS;
-use crate::runner::{RunTaskError, TERMINAL_PTY_COLS, start_detached_task_with_requested_key};
+use crate::runner::{
+    RunTaskError, TERMINAL_PTY_COLS, handle_detached_action_exit,
+    start_detached_task_with_requested_key,
+};
 use chrono::{Local, SecondsFormat};
 use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
 use std::{
@@ -31,29 +34,46 @@ pub fn power_in(task_key: &str, input: Vec<u8>) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("power input receiver dropped"))
 }
 
-pub fn abort_task(task_key: &str) -> anyhow::Result<()> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbortTaskReason {
+    Aborted,
+    TaskNotFound,
+    NotRunning,
+    AlreadyExited,
+    Internal,
+}
+
+pub fn abort_task(task_key: &str) -> Result<AbortTaskReason, anyhow::Error> {
     let command_lock = {
         let mut app = APP_DATA
             .try_write()
             .map_err(|_| anyhow::anyhow!("app lock poisoned"))?;
 
-        let task = app
-            .tasks
-            .get_mut(task_key)
-            .ok_or_else(|| anyhow::anyhow!("task not found: {task_key}"))?;
+        let Some(task) = app.tasks.get_mut(task_key) else {
+            return Ok(AbortTaskReason::TaskNotFound);
+        };
 
-        task.running_command
-            .take()
-            .ok_or_else(|| anyhow::anyhow!("no running command for task: {task_key}"))?
+        let Some(command_lock) = task.running_command.take() else {
+            return Ok(AbortTaskReason::NotRunning);
+        };
+
+        command_lock
     };
 
     let mut command = command_lock
         .write()
         .map_err(|_| anyhow::anyhow!("failed to lock running task command"))?;
 
-    command
-        .kill()
-        .map_err(|err| anyhow::anyhow!("failed to kill task {task_key}: {err}"))?;
+    if let Err(err) = command.kill() {
+        let error_message = err.to_string();
+        if error_message.contains("The system cannot find the file specified")
+            || error_message.contains("already exited")
+        {
+            return Ok(AbortTaskReason::AlreadyExited);
+        }
+
+        return Err(anyhow::anyhow!("failed to kill task {task_key}: {err}"));
+    }
 
     let exit_code = command
         .wait()
@@ -61,7 +81,7 @@ pub fn abort_task(task_key: &str) -> anyhow::Result<()> {
 
     eprintln!("[abort_task] task {task_key} exited with code: {exit_code}");
 
-    Ok(())
+    Ok(AbortTaskReason::Aborted)
 }
 
 pub fn power_out(task_key: &str) -> Option<Vec<u8>> {
@@ -223,18 +243,39 @@ pub async fn main_powershell_detached(
     }
 
     let detached_task_key = task_key.clone();
+    let detached_task_key_for_ok = task_key.clone();
+    let detached_task_key_for_fail = task_key.clone();
+    let detached_action_name = action_name.to_string();
+    let detached_folder = folder.to_string();
+    let detached_command = command.to_string();
+    let detached_stdout_tx = stdout_tx.clone();
 
     thread::spawn(move || {
         match run_in_powershell_io(input_rx, output_tx, child.clone(), reader, writer, slave) {
             Ok(ok) => {
-                let mut app = APP_DATA.blocking_write();
-                let _ = app.drop_task_by_key_with_status(detached_task_key.as_str(), Some(ok));
+                if ok {
+                    handle_detached_action_exit(
+                        detached_task_key_for_ok,
+                        detached_stdout_tx,
+                        child,
+                        detached_action_name,
+                        detached_folder,
+                        Some(detached_command),
+                    );
+                } else {
+                    let mut app = APP_DATA.blocking_write();
+                    let _ = app.drop_task_by_key_with_status(
+                        detached_task_key_for_fail.as_str(),
+                        Some(false),
+                    );
+                }
             }
             Err(err) => {
                 eprintln!("[main_powershell_detached] run loop error: {err}");
 
                 let mut app = APP_DATA.blocking_write();
-                let _ = app.drop_task_by_key_with_status(detached_task_key.as_str(), Some(false));
+                let _ = app
+                    .drop_task_by_key_with_status(detached_task_key_for_fail.as_str(), Some(false));
             }
         }
     });

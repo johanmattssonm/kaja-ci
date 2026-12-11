@@ -4,8 +4,13 @@ use crate::rest::{BuildCommands, CustomCommand};
 use kaja_web::prelude::*;
 use serde::Deserialize;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use wasm_bindgen_futures::spawn_local;
+
+thread_local! {
+    static PROJECT_STATUS_COMPONENT_IDS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
@@ -53,14 +58,116 @@ impl Component for ProjectStatusComponent {
         let id = self.get_id();
         self.render();
 
+        PROJECT_STATUS_COMPONENT_IDS.with(|ids| {
+            ids.borrow_mut().insert(id.clone());
+        });
+
+        ensure_project_status_page_handlers();
+
         let project: String = self.get_attribute("project").unwrap_or_default();
 
-        let project_for_settings = project.clone();
-        let id_for_settings = id.clone();
+        Self::reload_settings(id.clone(), project.clone());
 
         spawn_local(async move {
-            let settings = load_settings(&project_for_settings).await;
-            let element = get_element_by_id(&id_for_settings);
+            let branch = load_branch(project.as_str()).await;
+            let element = get_element_by_id(&id);
+
+            if element.is_none() {
+                return;
+            }
+
+            let element = element.unwrap();
+            let _ = element.set_attribute("branch", branch.as_str());
+        });
+    }
+
+    fn disconnected(&self) {
+        let id = self.get_id();
+        PROJECT_STATUS_COMPONENT_IDS.with(|ids| {
+            ids.borrow_mut().remove(id.as_str());
+        });
+    }
+
+    fn attribute_changed(&self, name: &str, old_value: &str, new_value: &str) {
+        if name == "project" && old_value != new_value {
+            let id = self.get_id();
+            let project: String = self.get_attribute("project").unwrap_or_default();
+            Self::reload_settings(id, project);
+        }
+
+        if name == "project"
+            || name == "custom"
+            || name == "branch"
+            || name == "git"
+            || name == "clone"
+            || name == "build"
+            || name == "test"
+            || name == "release"
+            || name == "clean"
+            || name == "terminal"
+            || name == "tasks"
+            || name == "order"
+        {
+            self.render();
+        }
+    }
+}
+
+fn ensure_project_status_page_handlers() {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+
+    let Some(resume_components) = get_callback("resumeProjectStatusComponents") else {
+        gloo::console::error!("Missing resumeProjectStatusComponents callback.");
+        return;
+    };
+
+    let pageshow = window.add_event_listener_with_callback(
+        "pageshow",
+        js_sys::Function::unchecked_ref(&resume_components),
+    );
+
+    if pageshow.is_err() {
+        gloo::console::error!("Failed to register project status pageshow handler.");
+    }
+}
+
+#[callback("resumeProjectStatusComponents")]
+fn resume_project_status_components(_event: web_sys::Event) {
+    let ids = PROJECT_STATUS_COMPONENT_IDS
+        .with(|stored_ids| stored_ids.borrow().iter().cloned().collect::<Vec<String>>());
+
+    for id in ids {
+        let Some(component) = ProjectStatusComponent::get_component(id.as_str()) else {
+            continue;
+        };
+
+        let project = component
+            .get_attribute::<String>("project")
+            .unwrap_or_default();
+
+        ProjectStatusComponent::reload_settings(id.clone(), project.clone());
+
+        spawn_local(async move {
+            let branch = load_branch(project.as_str()).await;
+            let element = get_element_by_id(&id);
+
+            if element.is_none() {
+                return;
+            }
+
+            let element = element.unwrap();
+            let _ = element.set_attribute("branch", branch.as_str());
+        });
+    }
+}
+
+impl ProjectStatusComponent {
+    fn reload_settings(id: String, project: String) {
+        spawn_local(async move {
+            let settings = load_settings(&project).await;
+            let element = get_element_by_id(&id);
 
             if element.is_none() {
                 gloo::console::error!("Missing component.");
@@ -102,42 +209,8 @@ impl Component for ProjectStatusComponent {
             let _ = element.set_attribute("tasks", tasks_json.as_str());
             let _ = element.set_attribute("order", order_json.as_str());
         });
-
-        spawn_local(async move {
-            let branch = load_branch(project.as_str()).await;
-            let element = get_element_by_id(&id);
-
-            if element.is_none() {
-                return;
-            }
-
-            let element = element.unwrap();
-            let _ = element.set_attribute("branch", branch.as_str());
-        });
     }
 
-    fn disconnected(&self) {}
-
-    fn attribute_changed(&self, name: &str, _old_value: &str, _new_value: &str) {
-        if name == "project"
-            || name == "custom"
-            || name == "branch"
-            || name == "git"
-            || name == "clone"
-            || name == "build"
-            || name == "test"
-            || name == "release"
-            || name == "clean"
-            || name == "terminal"
-            || name == "tasks"
-            || name == "order"
-        {
-            self.render();
-        }
-    }
-}
-
-impl ProjectStatusComponent {
     fn render(&self) {
         let id = self.get_id();
 
@@ -384,7 +457,10 @@ struct BranchResponse {
 }
 
 async fn load_settings(project: &str) -> Option<BuildCommands> {
-    let endpoint = format!("/load-settings?project={}", project);
+    let endpoint = format!(
+        "/load-settings?project={}",
+        js_sys::encode_uri_component(project)
+    );
 
     let response = match auth::get(endpoint.as_str()).await {
         Ok(response) => response,
