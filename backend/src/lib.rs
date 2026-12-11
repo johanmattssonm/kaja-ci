@@ -6,7 +6,6 @@ use std::path::PathBuf;
 mod abort;
 mod addproject;
 mod app;
-mod auth;
 mod branch;
 
 mod clean;
@@ -60,7 +59,6 @@ pub async fn run_server(_session_key: String) -> io::Result<()> {
                 }),
             )
             .service(index::index)
-            .service(auth::establish_session)
             .service(addproject::add_project)
             .service(clone::clone_handler)
             .service(clone::compact_clone_handler)
@@ -71,7 +69,8 @@ pub async fn run_server(_session_key: String) -> io::Result<()> {
             .service(abort::abort)
             .service(clean::clean)
             .service(terminal::terminal)
-            .service(run::run)
+            .service(run::run_get)
+            .service(run::run_post)
             .service(taskrunner::run)
             .service(status::status)
             .service(custom::custom)

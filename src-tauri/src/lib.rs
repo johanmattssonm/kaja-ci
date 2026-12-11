@@ -16,11 +16,6 @@ async fn pick_project_folder(app: AppHandle) -> Option<String> {
         .map(|path| path.to_string().replace('\\', "/"))
 }
 
-#[tauri::command]
-fn get_session_key(session_key: State<'_, SessionKeyState>) -> String {
-    session_key.0.clone()
-}
-
 fn generate_session_key() -> String {
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -95,10 +90,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
-            pick_project_folder,
-            get_session_key
-        ])
+        .invoke_handler(tauri::generate_handler![pick_project_folder,])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

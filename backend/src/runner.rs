@@ -2125,16 +2125,15 @@ async fn check_requested_task_state(
     let mut app = APP_DATA.write().await;
     app.reconcile_running_state();
 
-    if is_terminal_action(action_name) {
-        return Ok(None);
-    }
-
     if app.task_is_running(requested_task_key) {
         return Ok(Some(requested_task_key.to_string()));
     }
 
-    if let Some(running_task_key) = app.running_builder_task_key() {
-        return Err(RunTaskError::AlreadyRunning(running_task_key));
+    // Allow terminal sessions to run in parallel with everything else.
+    // Also allow non-terminal actions to proceed independently so /run for
+    // terminal is never blocked behind another running builder task.
+    if is_terminal_action(action_name) {
+        return Ok(None);
     }
 
     Ok(None)

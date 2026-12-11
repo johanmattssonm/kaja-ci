@@ -1,4 +1,3 @@
-use crate::auth;
 use futures_util::{
     StreamExt,
     future::{AbortHandle, Abortable},
@@ -269,8 +268,6 @@ fn start_build_status_connection(project: String) {
 
 fn connect_task_ws(project: String, abort_registration: futures_util::future::AbortRegistration) {
     spawn_local(async move {
-        auth::bootstrap_session().await;
-
         let endpoint = format!(
             "ws://127.0.0.1:2003/task?project={}",
             js_sys::encode_uri_component(project.as_str())
@@ -474,7 +471,7 @@ fn metadata_time_ms(metadata: &LatestLogMetadata) -> f64 {
 }
 
 async fn fetch_latest_metadata(endpoint: &str) -> Option<LatestLogMetadata> {
-    let Ok(response) = auth::get(endpoint).await else {
+    let Ok(response) = gloo_net::http::Request::get(&endpoint).send().await else {
         return None;
     };
 

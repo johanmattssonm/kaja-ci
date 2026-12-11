@@ -10,7 +10,7 @@ use gloo_net::websocket::{Message, futures::WebSocket};
 use kaja_web::prelude::*;
 use regex::Regex;
 use serde::Deserialize;
-use std::{path::Path, sync::LazyLock};
+use std::sync::LazyLock;
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
@@ -96,29 +96,6 @@ impl Component for ConsoleComponent {
         if project.is_empty() {
             return;
         }
-
-        let command: String = self.get_attribute("command").unwrap_or_default();
-        let auto_start: bool = self.get_attribute("auto_start").unwrap_or(false);
-
-        if auto_start && !command.is_empty() {
-            spawn_local(async move {
-                start_and_connect_console_view_with_command(
-                    action.as_str(),
-                    project.as_str(),
-                    command.as_str(),
-                )
-                .await;
-            });
-            return;
-        }
-
-        if action == "clone" && command.trim().is_empty() {
-            return;
-        }
-
-        spawn_local(async move {
-            ensure_builder_task_connected(action.as_str(), project.as_str()).await;
-        });
     }
 
     fn disconnected(&self) {
@@ -543,6 +520,15 @@ struct RunTaskResponse {
 }
 
 async fn start_task(project: &str, action: &str, command: Option<&str>) -> Option<String> {
+    log!(
+        "start task in",
+        project,
+        "action",
+        action,
+        "command",
+        command
+    );
+
     let mut endpoint = format!(
         "/run?project={}&task_key={}",
         url_encode(project),
@@ -554,21 +540,26 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
         endpoint.push_str(url_encode(command).as_str());
     }
 
-    let response = match auth::get(endpoint.as_str()).await {
+    log!("start task post");
+    let response = match auth::post(endpoint.as_str()).await {
         Ok(response) => response,
-        Err(err) => {
-            gloo::console::error!("Failed to start task", format!("{err:?}"));
+        Err(_) => {
+            try_inner_text("#status", "Failed to start task");
             return None;
         }
     };
 
+    log!("task post done");
+
     let body = match response.text().await {
         Ok(body) => body,
-        Err(err) => {
-            gloo::console::error!("Failed to read /run response", format!("{err:?}"));
+        Err(_) => {
+            try_inner_text("#status", "Invalid /run response");
             return None;
         }
     };
+
+    log!("parse RunTaskResponse");
 
     let payload: RunTaskResponse = match serde_json::from_str(body.as_str()) {
         Ok(payload) => payload,
@@ -580,6 +571,7 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
 
     if payload.ok {
         if let Some(task) = payload.task {
+            log!("Got task", &task);
             return Some(task);
         }
 
@@ -589,6 +581,7 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
 
     if let Some(message) = payload.message {
         if let Some(running_task_key) = payload.task {
+            log!("render_running_task_status");
             render_running_task_status(message.as_str(), running_task_key.as_str(), project);
         } else {
             try_inner_text("#status", message.as_str());
@@ -597,6 +590,7 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
         try_inner_text("#status", "Failed to start task");
     }
 
+    log!("End start task");
     None
 }
 
@@ -772,85 +766,6 @@ async fn fetch_running_builder_task_key(action: &str, project: &str) -> Option<S
     ))
 }
 
-async fn ensure_builder_task_connected(action: &str, project: &str) {
-    let Some(component) = get_element("console-component") else {
-        return;
-    };
-
-    let id = component
-        .get_attribute("id")
-        .unwrap_or_else(|| "console-component".to_string());
-
-    if let Some(task_key) = fetch_running_builder_task_key(action, project).await {
-        let _ = component.set_attribute("connect", "");
-
-        if component
-            .set_attribute("task_key", task_key.as_str())
-            .is_err()
-        {
-            gloo::console::error!("Failed to set task_key attribute on console component.");
-        }
-
-        if component.set_attribute("task_exited", "false").is_err() {
-            gloo::console::error!("Failed to set task_exited attribute on console component.");
-        }
-
-        if component
-            .set_attribute("connect", task_key.as_str())
-            .is_err()
-        {
-            gloo::console::error!("Failed to set connect attribute on console component.");
-        }
-
-        focus_console_output(&id);
-        return;
-    }
-
-    if show_latest_history_for_action(action, project, id.as_str()).await {
-        return;
-    }
-
-    start_and_connect_console_view(action, project).await;
-}
-
-fn raw_file_name(raw_file: &str) -> Option<String> {
-    let file_name = Path::new(raw_file).file_name()?.to_str()?.trim();
-
-    if file_name.is_empty() {
-        None
-    } else {
-        Some(file_name.to_string())
-    }
-}
-
-async fn show_latest_history_for_action(action: &str, project: &str, component_id: &str) -> bool {
-    let payload = match fetch_latest_log_response(action, project).await {
-        Some(payload) => payload,
-        None => return false,
-    };
-
-    let Some(metadata) = payload.metadata else {
-        return false;
-    };
-
-    if let Some(component) = get_element_by_id(component_id) {
-        let _ =
-            component.set_attribute("latest_built_commit", metadata.latest_built_commit.as_str());
-    }
-
-    let Some(raw_name) = raw_file_name(metadata.raw_file.as_str()) else {
-        return false;
-    };
-
-    load_latest_raw_log(
-        component_id.to_string(),
-        String::new(),
-        raw_name,
-        action.to_string(),
-    );
-    true
-}
-
 async fn fetch_latest_log_response(action: &str, project: &str) -> Option<LatestLogResponse> {
     let endpoint = format!(
         "/log/latest?project={}&action={}",
@@ -903,8 +818,11 @@ async fn start_and_connect_console_view(action: &str, project: &str) {
 async fn start_and_connect_console_view_with_command(action: &str, project: &str, command: &str) {
     let command = (!command.is_empty()).then_some(command);
     let Some(task_key) = start_task(project, action, command).await else {
+        error!("No task started.");
         return;
     };
+
+    log!("Started ", &task_key);
 
     let Some(component) = get_element("console-component") else {
         gloo::console::error!("No console component found.");
@@ -935,6 +853,7 @@ async fn start_and_connect_console_view_with_command(action: &str, project: &str
         gloo::console::error!("Failed to set connect attribute on console component.");
     }
 
+    log!("Started hand over focus");
     focus_console_output(&id);
 }
 

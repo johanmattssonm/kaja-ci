@@ -28,8 +28,7 @@ async fn print_running_tasks_log(context: &str) {
     );
 }
 
-#[actix_web::get("/run")]
-pub async fn run(params: web::Query<RunGetParams>) -> impl Responder {
+async fn run_with_params(params: RunGetParams) -> impl Responder {
     println!("/run {0}", params.task_key);
     print_running_tasks_log("/run").await;
 
@@ -82,4 +81,14 @@ pub async fn run(params: web::Query<RunGetParams>) -> impl Responder {
             )
         }
     }
+}
+
+#[actix_web::get("/run")]
+pub async fn run_get(params: web::Query<RunGetParams>) -> impl Responder {
+    run_with_params(params.into_inner()).await
+}
+
+#[actix_web::post("/run")]
+pub async fn run_post(params: web::Query<RunGetParams>) -> impl Responder {
+    run_with_params(params.into_inner()).await
 }
