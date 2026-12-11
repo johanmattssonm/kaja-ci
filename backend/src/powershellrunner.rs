@@ -318,7 +318,7 @@ fn run_in_powershell_io(
     let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
     let output_tx_for_exit = output_tx.clone();
 
-    let startup_banner = b"[CI] shell starting...\r\n".to_vec();
+    let startup_banner = b"Shell starting.\r\n".to_vec();
     let _ = output_tx.send(startup_banner);
 
     let pty_output_thread = thread::spawn(move || {

@@ -1083,7 +1083,7 @@ async fn attach_to_powershell_session(
     stdin_state: Arc<Mutex<BuildInputState>>,
     task_key: &str,
 ) -> bool {
-    {
+    let history = {
         let app = APP_DATA.read().await;
         let Some(task) = app.tasks.get(task_key) else {
             return false;
@@ -1092,6 +1092,14 @@ async fn attach_to_powershell_session(
         if task.power_channels.is_none() {
             return false;
         }
+
+        app.task_history(task_key)
+            .unwrap_or_else(|| task.history.clone())
+    };
+
+    if !history.is_empty() {
+        let history = String::from_utf8_lossy(&history);
+        send_stdout(session, history.as_ref()).await;
     }
 
     send_status(session, "RUNNING").await;
@@ -2922,6 +2930,7 @@ async fn start_build(
     drop(sender);
 
     let mut session_open = true;
+    let mut child_wait_started = false;
 
     while let Some(packet) = receiver.recv().await {
         append_task_history(task_key.as_str(), packet.history_chunk.as_str()).await;
@@ -2929,6 +2938,11 @@ async fn start_build(
 
         if session_open && session.text(packet.websocket_payload).await.is_err() {
             session_open = false;
+        }
+
+        if !child_wait_started {
+            child_wait_started = true;
+            actix_web::rt::task::yield_now().await;
         }
     }
 
