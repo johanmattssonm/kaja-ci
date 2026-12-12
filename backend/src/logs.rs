@@ -63,7 +63,7 @@ pub async fn log_page(params: web::Query<LogParams>) -> impl Responder {
                     project="$(selected_project)"
                     file="$(params.file.clone().unwrap_or_default())"
                     log_action="$(params.action.clone().unwrap_or_default())"
-                    action="log"
+                    action="history-log"
                 ></console-component>
             </body>
         </html>

@@ -1,7 +1,7 @@
 use chrono::{Local, SecondsFormat};
 use portable_pty::Child;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -23,6 +23,7 @@ pub struct AppData {
     pub task_history: HashMap<String, Vec<u8>>,
     pub task_history_files: HashMap<String, TaskHistoryFiles>,
     pub task_history_metadata: HashMap<String, TaskHistoryMetadata>,
+    pub aborted_task_keys: HashSet<String>,
 }
 
 #[derive(Clone)]
@@ -39,6 +40,7 @@ pub struct Task {
     pub stdout_tx: Option<broadcast::Sender<String>>,
     pub power_channels: Option<PowerChannels>,
     pub last_activity: Arc<std::sync::atomic::AtomicU64>,
+    pub terminal: bool,
 }
 
 pub static APP_DATA: LazyLock<RwLock<AppData>> = LazyLock::new(|| {
@@ -47,6 +49,7 @@ pub static APP_DATA: LazyLock<RwLock<AppData>> = LazyLock::new(|| {
         task_history: HashMap::new(),
         task_history_files: HashMap::new(),
         task_history_metadata: HashMap::new(),
+        aborted_task_keys: HashSet::new(),
         running_project: String::new(),
         running_task: None,
         running_task_name: String::new(),
@@ -209,6 +212,7 @@ impl AppData {
             stdout_tx: Some(stdout_tx),
             power_channels: None,
             last_activity,
+            terminal: task_type == "terminal",
         };
 
         if task_type != "terminal" {
@@ -325,6 +329,7 @@ impl AppData {
         task.stdin_tx = None;
         task.stdout_tx = None;
         task.power_channels = None;
+        let is_terminal = task.terminal;
         self.tasks.remove(key);
 
         let completed_action = status_action
@@ -356,7 +361,7 @@ impl AppData {
 
         self.task_history_files.remove(key);
 
-        if !Self::has_terminal_task_key(key) {
+        if !is_terminal {
             send_task_status(
                 key,
                 ok.unwrap_or(false),

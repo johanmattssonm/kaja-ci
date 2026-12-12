@@ -84,7 +84,7 @@ impl Component for ConsoleComponent {
             return;
         }
 
-        if action == "log" {
+        if action == "history-log" {
             if project.is_empty() && file.is_empty() {
                 return;
             }
@@ -96,6 +96,10 @@ impl Component for ConsoleComponent {
 
         if project.is_empty() {
             return;
+        }
+
+        if action == "Log" {
+            spawn_local(connect_to_task(id, project));
         }
     }
 
@@ -176,7 +180,10 @@ impl ConsoleComponent {
             .unwrap_or_default()
             .replace('\\', "/");
 
-        try_inner_text("#status", "Connecting...");
+        if let Some(component) = get_element_by_id(component_id.as_str()) {
+            let action = status_action_label(&component);
+            try_inner_text("#status", format!("Running {action} ...").as_str());
+        }
 
         let connection_id = js_sys::Date::now().to_string();
 
@@ -234,14 +241,11 @@ impl ConsoleComponent {
             "terminal-output"
         };
 
-        let initial_status = if action == "log" {
-            "Log"
-        } else {
-            "Disconnected"
-        };
-
         let content = html! {{
-            <h1 id="status">$(initial_status)</h1>
+            <h1 id="status">
+                Task: $(action)
+            </h1>
+
             <p>Project Folder: $(project) $(branch)</p>
             <rust>
                 if !latest_commit.trim().is_empty() {
@@ -265,7 +269,7 @@ impl ConsoleComponent {
             <pre id="$(id)-output" class="$(output_class)" tabindex="0"></pre>
 
             <rust>
-                if action == "log" {
+                if action == "history-log" {
                     <markup>
                         <p><a href="#" onclick="exportLogPlainText(); return false;">Export as plain text</a></p>
                     </markup>
@@ -833,7 +837,7 @@ async fn refresh_latest_built_commit(component_id: String) {
     if action.trim().is_empty()
         || project.trim().is_empty()
         || action == "terminal"
-        || action == "log"
+        || action == "history-log"
     {
         return;
     }
@@ -1412,13 +1416,15 @@ fn handle_status(component_id: &str, line: ActionResponse) {
         return;
     };
 
+    let action = status_action_label(&component);
+
     match status.as_str() {
         "status: RUNNING" => {
-            try_inner_text("#status", "Task Status: Running");
+            try_inner_text("#status", format!("Running {action}").as_str());
             let _ = component.set_attribute("task_exited", "false");
         }
         "status: FAILED" => {
-            try_inner_text("#status", "Task: Failed");
+            try_inner_text("#status", format!("Done {action}").as_str());
             let _ = component.set_attribute("task_exited", "true");
 
             let refresh_component_id = component_id.to_string();
@@ -1426,8 +1432,12 @@ fn handle_status(component_id: &str, line: ActionResponse) {
                 refresh_latest_built_commit(refresh_component_id).await;
             });
         }
+        "status: ABORTED" => {
+            try_inner_text("#status", format!("Aborted {action}").as_str());
+            let _ = component.set_attribute("task_exited", "true");
+        }
         "status: SUCCESS" => {
-            try_inner_text("#status", "Task Finished Successfully");
+            try_inner_text("#status", format!("Done {action}").as_str());
             let _ = component.set_attribute("task_exited", "true");
 
             let refresh_component_id = component_id.to_string();
@@ -1435,7 +1445,6 @@ fn handle_status(component_id: &str, line: ActionResponse) {
                 refresh_latest_built_commit(refresh_component_id).await;
             });
 
-            let action = component.get_attribute("action").unwrap_or_default();
             if action == "clone" {
                 let clone_target = component.get_attribute("clone_target").unwrap_or_default();
                 if !clone_target.is_empty() {
@@ -1453,6 +1462,23 @@ fn handle_status(component_id: &str, line: ActionResponse) {
             gloo::console::error!("Unknown status from runner:", status.as_str());
         }
     }
+}
+
+fn status_action_label(component: &web_sys::Element) -> String {
+    let action = component.get_attribute("action").unwrap_or_default();
+
+    if action != "Log" {
+        return action;
+    }
+
+    component
+        .get_attribute("task_key")
+        .and_then(|task_key| {
+            task_key
+                .split_once('-')
+                .map(|(action, _)| action.to_string())
+        })
+        .unwrap_or(action)
 }
 
 #[cfg(test)]

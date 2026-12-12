@@ -149,7 +149,11 @@ impl Component for BuildStatusComponent {
 impl BuildStatusComponent {
     fn render(&self) {
         let id = self.get_id();
-        render_status(id.as_str(), "", "");
+        let project = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
+        render_status(id.as_str(), project.as_str(), "", "");
     }
 }
 
@@ -352,7 +356,12 @@ fn connect_task_ws(project: String, abort_registration: futures_util::future::Ab
                 });
 
                 if let Some(component_id) = component_id {
-                    render_status(component_id.as_str(), status.href.as_str(), label.as_str());
+                    render_status(
+                        component_id.as_str(),
+                        project_for_messages.as_str(),
+                        status.href.as_str(),
+                        label.as_str(),
+                    );
                 }
             }
         };
@@ -407,6 +416,7 @@ fn load_latest_build_status(project: String) {
             if let Some(component_id) = component_id {
                 render_status(
                     component_id.as_str(),
+                    project.as_str(),
                     cached.href.as_str(),
                     cached.label.as_str(),
                 );
@@ -418,7 +428,7 @@ fn load_latest_build_status(project: String) {
             .with(|by_project| by_project.borrow().get(project.as_str()).cloned());
 
         if let Some(component_id) = component_id {
-            render_status(component_id.as_str(), "", "");
+            render_status(component_id.as_str(), project.as_str(), "", "");
         }
     });
 }
@@ -564,7 +574,7 @@ fn format_status_label(status: &str, branch: &str, task: &str, local_time: &str)
 fn normalized_task(action: &str, task_key: &str) -> String {
     let action = action.trim();
 
-    let raw = if !action.is_empty() && action != "log" {
+    let raw = if !action.is_empty() && action != "history-log" {
         action
     } else if task_key.trim() == "all-done" {
         "run-default"
@@ -613,7 +623,7 @@ pub(crate) fn render_build_status_error(project: &str, message: &str) {
         return;
     };
 
-    render_status(component_id.as_str(), "", message);
+    render_status(component_id.as_str(), project, "", message);
 }
 
 fn split_icon_prefix(label: &str) -> (&str, &str) {
@@ -631,11 +641,11 @@ fn split_icon_prefix(label: &str) -> (&str, &str) {
     (&label[..icon_end], remainder)
 }
 
-fn render_status(id: &str, href: &str, label: &str) {
+fn render_status(id: &str, project: &str, href: &str, label: &str) {
     let element = match get_element_by_id(id) {
         Some(element) => element,
         None => {
-            gloo::console::error!("No root element for build status");
+            error!("No root element for build status");
             return;
         }
     };
@@ -656,6 +666,10 @@ fn render_status(id: &str, href: &str, label: &str) {
         return;
     }
 
+    let href = format!(
+        "/running?project={}",
+        js_sys::encode_uri_component(project).to_string()
+    );
     let (icon_markup, text_markup) = split_icon_prefix(label);
 
     if icon_markup.is_empty() {

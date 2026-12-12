@@ -66,7 +66,7 @@ macro_rules! eprintln {
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
 
-use crate::app::{APP_DATA, Task, all_history_file_path, load_all_history_file};
+use crate::app::{APP_DATA, AppData, Task, all_history_file_path, load_all_history_file};
 use crate::clone::{
     clone_target_dir_from_command, ensure_project_ci_defaults, ensure_project_in_settings,
 };
@@ -1209,7 +1209,7 @@ async fn attach_to_running_task(
 ) -> bool {
     // Snapshot history and subscribe under the same APP_DATA read guard: appends
     // need the write lock, so no chunk can fall between the snapshot and the subscription.
-    let (history, is_running, stdout_rx) = {
+    let (history, is_running, stdout_rx, final_status) = {
         let app = APP_DATA.read().await;
 
         let Some(task) = app.tasks.get(task_key) else {
@@ -1223,6 +1223,7 @@ async fn attach_to_running_task(
             task.stdout_tx
                 .as_ref()
                 .map(|stdout_tx| stdout_tx.subscribe()),
+            task_final_status(&app, task_key),
         )
     };
 
@@ -1232,6 +1233,9 @@ async fn attach_to_running_task(
     }
 
     if !is_running {
+        if let Some(status) = final_status {
+            send_status(session, status).await;
+        }
         return true;
     }
 
@@ -1542,21 +1546,7 @@ async fn process_attach_action(
     let (history, final_status) = {
         let app = APP_DATA.read().await;
         let history = app.task_history(task_key.as_str());
-        let final_status = app
-            .task_history_metadata
-            .get(task_key.as_str())
-            .and_then(|metadata| match metadata.status.as_str() {
-                "success" => Some("SUCCESS"),
-                "fail" | "failed" => Some("FAILED"),
-                "running" => {
-                    if app.task_is_running(task_key.as_str()) {
-                        Some("RUNNING")
-                    } else {
-                        Some("FAILED")
-                    }
-                }
-                _ => None,
-            });
+        let final_status = task_final_status(&app, task_key.as_str());
 
         (history, final_status)
     };
@@ -1569,6 +1559,23 @@ async fn process_attach_action(
     if let Some(status) = final_status {
         send_status(session, status).await;
     }
+}
+
+fn task_final_status(app: &AppData, task_key: &str) -> Option<&'static str> {
+    app.task_history_metadata
+        .get(task_key)
+        .and_then(|metadata| match metadata.status.as_str() {
+            "success" => Some("SUCCESS"),
+            "fail" | "failed" => Some("FAILED"),
+            "running" => {
+                if app.task_is_running(task_key) {
+                    Some("RUNNING")
+                } else {
+                    Some("FAILED")
+                }
+            }
+            _ => None,
+        })
 }
 
 async fn send_test_message(mess: &str, session: &mut Session, task_key: &str) {
@@ -2316,13 +2323,20 @@ pub fn handle_detached_action_exit(
     command: Option<String>,
 ) {
     let status = wait_for_exit(child);
+    let aborted = APP_DATA
+        .blocking_write()
+        .aborted_task_keys
+        .remove(task_key.as_str());
 
     let ok = if let Ok(status) = status {
         let exit_code = status.exit_code();
-        let out = format!("Task finished, exit code: {:?}\n", exit_code);
+        let out = format!("Task {action_name} finished, exit code: {:?}\n", exit_code);
         broadcast_task_stdout(task_key.as_str(), &stdout_tx, out);
 
-        if exit_code == 0 {
+        if aborted {
+            broadcast_task_status(&stdout_tx, "ABORTED");
+            false
+        } else if exit_code == 0 {
             if action_name == "clone"
                 && let Some(clone_command) = command.as_deref()
             {
@@ -2696,7 +2710,7 @@ async fn start_detached_action_nix(
         broadcast_task_stdout(
             task_key.as_str(),
             &stdout_tx,
-            format!("Starting '{}' task...\n", action_name),
+            format!("Running '{}' task...\n", action_name),
         );
         broadcast_task_stdout(
             task_key.as_str(),
@@ -2994,7 +3008,7 @@ async fn start_build(
         send_stdout_for_task(
             session,
             task_key.as_str(),
-            format!("Starting '{}' task...\n", action.action).as_str(),
+            format!("Running '{}' task...\n", action.action).as_str(),
         )
         .await;
         send_stdout_for_task(
@@ -3255,10 +3269,14 @@ async fn start_build(
         }
     }
 
+    let mut old_task;
     let status = wait_for_exit(child);
+
     unregister_process(&action).await;
     {
         let mut app = APP_DATA.write().await;
+        old_task = app.running_task_name.clone();
+
         app.running_task = None;
         app.running_task_name.clear();
         app.running_project.clear();
@@ -3266,7 +3284,7 @@ async fn start_build(
 
     if let Ok(status) = status {
         let exit_code = status.exit_code();
-        let out = format!("Task finished, exit code: {:?}\n", exit_code);
+        let out = format!("Task {old_task} finished, exit code: {:?}\n", exit_code);
 
         send_stdout_for_task(session, task_key.as_str(), out.as_str()).await;
 

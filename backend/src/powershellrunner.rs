@@ -79,6 +79,7 @@ pub fn abort_task(task_key: &str) -> Result<AbortTaskReason, anyhow::Error> {
             return Ok(AbortTaskReason::NotRunning);
         };
 
+        app.aborted_task_keys.insert(task_key.to_string());
         command_lock
     };
 
@@ -371,7 +372,7 @@ fn run_in_powershell_io(
     let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
     let output_tx_for_exit = output_tx.clone();
 
-    let startup_banner = b"Shell starting.\r\n".to_vec();
+    let startup_banner = b"The shell is starting.\r\n".to_vec();
     let _ = output_tx.send(startup_banner);
 
     let pty_output_thread = thread::spawn(move || {
@@ -420,13 +421,7 @@ fn run_in_powershell_io(
     let child_wait_thread = thread::spawn(move || {
         let status = wait_for_exit(child).ok();
         let ok = status.as_ref().is_some_and(|exit| exit.exit_code() == 0);
-        let exit_message = match status.as_ref() {
-            Some(exit) => format!("OK. Exited with code: {}\n", exit.exit_code()),
-            None => "OK. Exited with code: unknown\n".to_string(),
-        };
-
-        let _ = output_tx_for_exit.send(exit_message.into_bytes());
-        eprintln!("[power child] exited with status: {status:?}");
+        println!("[power child] exited with status: {status:?}");
         let _ = child_exit_tx.send(ok);
     });
 

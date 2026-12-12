@@ -34,7 +34,7 @@ pub async fn running(params: web::Query<ProjectGetParams>) -> impl Responder {
                     <a class="top-bar-link"
                         href="#"
                         data-project="$(params.project)"
-                        onclick="startTaskWithCommand('running-log-console', this.dataset.project)">
+                        onclick="connectToTask('running-log-console', this.dataset.project)">
                         Connect
                     </a>
 
@@ -49,7 +49,7 @@ pub async fn running(params: web::Query<ProjectGetParams>) -> impl Responder {
                 <console-component
                     id="running-log-console"
                     project="$(params.project)"
-                    action="LOG_RUNNING"
+                    action="Log"
                     branch="$branch"
                     latest_commit="$latest_commit"
                     latest_built_commit="$latest_built_commit"
