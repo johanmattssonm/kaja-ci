@@ -7,7 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
-use std::sync::{Arc, Mutex, RwLock as StdRwLock, mpsc as std_mpsc};
+use std::sync::{Arc, RwLock as StdRwLock, mpsc as std_mpsc};
 use tokio::sync::{RwLock, broadcast, mpsc};
 
 use crate::branch::{current_branch_or_label, latest_commit_or_empty};
@@ -27,7 +27,7 @@ pub struct AppData {
 #[derive(Clone)]
 pub struct PowerChannels {
     pub input_tx: std_mpsc::Sender<Vec<u8>>,
-    pub output_rx: Arc<Mutex<std_mpsc::Receiver<Vec<u8>>>>,
+    pub output_stream: broadcast::Sender<Vec<u8>>,
 }
 
 #[derive(Clone)]

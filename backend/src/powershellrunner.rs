@@ -10,11 +10,13 @@ use std::{
     env, fs,
     io::{Read, Write},
     path::PathBuf,
-    sync::{Arc, Mutex, RwLock as StdRwLock, atomic::AtomicU64, mpsc},
+    sync::{Arc, RwLock as StdRwLock, atomic::AtomicU64, mpsc},
     thread,
     time::Duration,
 };
 use tokio::sync::{broadcast, mpsc as tokio_mpsc};
+
+const POWER_OUTPUT_BROADCAST_CAPACITY: usize = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AbortTaskReason {
@@ -43,26 +45,24 @@ pub fn power_in(task_key: &str, input: Vec<u8>) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("power input receiver dropped"))
 }
 
-pub fn power_out(task_key: &str) -> Option<Vec<u8>> {
-    let output_rx = {
-        let app = APP_DATA.try_read().ok()?;
-        app.tasks
-            .get(task_key)
-            .and_then(|task| task.power_channels.as_ref())?
-            .output_rx
-            .clone()
-    };
+// Runs for the whole life of the PowerShell session, independent of any attached
+// websocket, so history keeps growing while no page is connected.
+fn spawn_output_drainer(
+    task_key: String,
+    output_rx: mpsc::Receiver<Vec<u8>>,
+    output_stream: broadcast::Sender<Vec<u8>>,
+) {
+    thread::spawn(move || {
+        while let Ok(output) = output_rx.recv() {
+            if output.is_empty() {
+                continue;
+            }
 
-    let rx = output_rx.lock().ok()?;
-    let output = rx.recv().ok()?;
-
-    if !output.is_empty()
-        && let Ok(mut app) = APP_DATA.try_write()
-    {
-        app.append_task_history(task_key, output.as_slice());
-    }
-
-    Some(output)
+            let mut app = APP_DATA.blocking_write();
+            app.append_task_history(task_key.as_str(), output.as_slice());
+            let _ = output_stream.send(output);
+        }
+    });
 }
 
 pub fn abort_task(task_key: &str) -> Result<AbortTaskReason, anyhow::Error> {
@@ -110,9 +110,12 @@ pub async fn main_powershell_for_task(
     task_key: &str,
     command: &str,
     folder: &str,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<broadcast::Receiver<Vec<u8>>> {
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
+    let (output_stream, _) = broadcast::channel::<Vec<u8>>(POWER_OUTPUT_BROADCAST_CAPACITY);
+    // Subscribe before the drainer starts so the first output is not missed.
+    let output_subscription = output_stream.subscribe();
 
     {
         let mut app = APP_DATA.write().await;
@@ -120,11 +123,13 @@ pub async fn main_powershell_for_task(
             task_key,
             PowerChannels {
                 input_tx,
-                output_rx: Arc::new(Mutex::new(output_rx)),
+                output_stream: output_stream.clone(),
             },
         )
         .map_err(|err| anyhow::anyhow!(err))?;
     }
+
+    spawn_output_drainer(task_key.to_string(), output_rx, output_stream);
 
     let command = command.to_string();
     let folder = folder.to_string();
@@ -147,7 +152,7 @@ pub async fn main_powershell_for_task(
         },
     );
 
-    Ok(())
+    Ok(output_subscription)
 }
 
 pub async fn main_powershell_detached(
@@ -167,6 +172,7 @@ pub async fn main_powershell_detached(
     }
     let (input_tx, input_rx) = mpsc::channel::<Vec<u8>>();
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
+    let (power_output_stream, _) = broadcast::channel::<Vec<u8>>(POWER_OUTPUT_BROADCAST_CAPACITY);
 
     let mut child_cmd = CommandBuilder::new(resolve_powershell_exe());
     child_cmd.args([
@@ -237,10 +243,12 @@ pub async fn main_powershell_detached(
             task_key.as_str(),
             PowerChannels {
                 input_tx,
-                output_rx: Arc::new(Mutex::new(output_rx)),
+                output_stream: power_output_stream.clone(),
             },
         );
     }
+
+    spawn_output_drainer(task_key.clone(), output_rx, power_output_stream);
 
     let detached_task_key = task_key.clone();
     let detached_task_key_for_ok = task_key.clone();

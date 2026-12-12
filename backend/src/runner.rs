@@ -1099,18 +1099,23 @@ async fn attach_to_powershell_session(
     stdin_state: Arc<Mutex<BuildInputState>>,
     task_key: &str,
 ) -> bool {
-    let history = {
+    // Snapshot and subscribe under one read guard: the drainer appends and broadcasts
+    // under the write lock, so no chunk can fall between the two.
+    let (history, output_rx) = {
         let app = APP_DATA.read().await;
         let Some(task) = app.tasks.get(task_key) else {
             return false;
         };
 
-        if task.power_channels.is_none() {
+        let Some(channels) = task.power_channels.as_ref() else {
             return false;
-        }
+        };
 
-        app.task_history(task_key)
-            .unwrap_or_else(|| task.history.clone())
+        (
+            app.task_history(task_key)
+                .unwrap_or_else(|| task.history.clone()),
+            channels.output_stream.subscribe(),
+        )
     };
 
     if !history.is_empty() {
@@ -1121,45 +1126,7 @@ async fn attach_to_powershell_session(
     send_status(session, "RUNNING").await;
     flush_pending_powershell_stdin(task_key, stdin_state).await;
 
-    let mut attached_session = session.clone();
-    let attached_task_key = task_key.to_string();
-
-    actix_web::rt::spawn(async move {
-        let mut state = TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
-        let mut utf8_pending = Vec::new();
-        let mut exit_status: Option<&'static str> = None;
-
-        loop {
-            let blocking_task_key = attached_task_key.clone();
-            let chunk = match actix_web::rt::task::spawn_blocking(move || {
-                power_out(blocking_task_key.as_str())
-            })
-            .await
-            {
-                Ok(Some(chunk)) => chunk,
-                _ => break,
-            };
-
-            utf8_pending.extend_from_slice(&chunk);
-            let output = decode_utf8_chunk(&mut utf8_pending);
-            if output.is_empty() {
-                continue;
-            }
-
-            if output.contains("OK. Exited with code: 0") {
-                exit_status = Some("SUCCESS");
-            } else if output.contains("OK. Exited with code:") {
-                exit_status = Some("FAILED");
-            }
-
-            state.feed(output.as_str());
-            send_powerline(&mut attached_session, &state, output.as_str()).await;
-        }
-
-        if let Some(status) = exit_status {
-            send_status(&mut attached_session, status).await;
-        }
-    });
+    spawn_log_forwarder(session, LogSource::Powershell { output_rx });
 
     true
 }
@@ -1169,7 +1136,9 @@ async fn attach_to_running_task(
     stdin_state: Arc<Mutex<BuildInputState>>,
     task_key: &str,
 ) -> bool {
-    let (history, is_running, stdout_tx) = {
+    // Snapshot history and subscribe under the same APP_DATA read guard: appends
+    // need the write lock, so no chunk can fall between the snapshot and the subscription.
+    let (history, is_running, stdout_rx) = {
         let app = APP_DATA.read().await;
 
         let Some(task) = app.tasks.get(task_key) else {
@@ -1180,7 +1149,9 @@ async fn attach_to_running_task(
             app.task_history(task_key)
                 .unwrap_or_else(|| task.history.clone()),
             task.running_command.is_some(),
-            task.stdout_tx.clone(),
+            task.stdout_tx
+                .as_ref()
+                .map(|stdout_tx| stdout_tx.subscribe()),
         )
     };
 
@@ -1193,32 +1164,87 @@ async fn attach_to_running_task(
         return true;
     }
 
-    let Some(stdout_tx) = stdout_tx else {
+    let Some(stdout_rx) = stdout_rx else {
         return false;
     };
-
-    let mut stdout_rx = stdout_tx.subscribe();
 
     send_status(session, "RUNNING").await;
     flush_pending_stdin(task_key, stdin_state).await;
 
-    let mut attached_session = session.clone();
+    spawn_log_forwarder(session, LogSource::Broadcast(stdout_rx));
 
-    actix_web::rt::spawn(async move {
-        loop {
-            match stdout_rx.recv().await {
-                Ok(chunk) => {
-                    if send_ws_text(&mut attached_session, chunk).await.is_err() {
+    true
+}
+
+enum LogSource {
+    Powershell {
+        output_rx: broadcast::Receiver<Vec<u8>>,
+    },
+    Broadcast(broadcast::Receiver<String>),
+}
+
+fn spawn_log_forwarder(session: &Session, source: LogSource) {
+    let mut forward_session = session.clone();
+
+    match source {
+        LogSource::Powershell { mut output_rx } => {
+            actix_web::rt::spawn(async move {
+                let mut state =
+                    TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
+                let mut utf8_pending = Vec::new();
+                let mut exit_status: Option<&'static str> = None;
+
+                loop {
+                    let chunk = match output_rx.recv().await {
+                        Ok(chunk) => chunk,
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    };
+
+                    utf8_pending.extend_from_slice(&chunk);
+                    let output = decode_utf8_chunk(&mut utf8_pending);
+                    if output.is_empty() {
+                        continue;
+                    }
+
+                    if output.contains("OK. Exited with code: 0") {
+                        exit_status = Some("SUCCESS");
+                    } else if output.contains("OK. Exited with code:") {
+                        exit_status = Some("FAILED");
+                    }
+
+                    state.feed(output.as_str());
+                    if send_powerline(&mut forward_session, &state, output.as_str())
+                        .await
+                        .is_err()
+                    {
+                        // Client went away. History keeps filling via the drainer.
+                        println!("Log forwarder exited.");
                         break;
                     }
                 }
-                Err(broadcast::error::RecvError::Lagged(_)) => continue,
-                Err(broadcast::error::RecvError::Closed) => break,
-            }
-        }
-    });
 
-    true
+                if let Some(status) = exit_status {
+                    send_status(&mut forward_session, status).await;
+                }
+            });
+        }
+        LogSource::Broadcast(mut stdout_rx) => {
+            actix_web::rt::spawn(async move {
+                loop {
+                    match stdout_rx.recv().await {
+                        Ok(chunk) => {
+                            if send_ws_text(&mut forward_session, chunk).await.is_err() {
+                                break;
+                            }
+                        }
+                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+        }
+    }
 }
 
 async fn process_action(
@@ -1295,6 +1321,7 @@ async fn send_previous_history(action: &Action, session: &mut Session) {
     #[cfg(not(windows))]
     {
         todo!("History is not implemented for *nix.");
+        return;
     }
 
     #[cfg(windows)]
@@ -1307,7 +1334,7 @@ async fn send_previous_history(action: &Action, session: &mut Session) {
 
         let mut state = TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
         state.feed(output.as_str());
-        send_powerline(session, &state, output.as_str()).await;
+        let _ = send_powerline(session, &state, output.as_str()).await;
     }
 }
 
@@ -1451,7 +1478,11 @@ fn is_power_autocomplete_chunk(chunk: &str) -> bool {
     false
 }
 
-async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &str) {
+async fn send_powerline(
+    session: &mut Session,
+    state: &TerminalScreen,
+    chunk: &str,
+) -> Result<(), actix_ws::Closed> {
     let action = if state.in_alternate_screen() {
         ActionResponse {
             stdout: Some(state.to_text()),
@@ -1476,8 +1507,9 @@ async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &s
         }
     };
 
-    if let Ok(json) = serde_json::to_string(&action) {
-        let _ = send_ws_text(session, json).await;
+    match serde_json::to_string(&action) {
+        Ok(json) => send_ws_text(session, json).await,
+        Err(_) => Ok(()),
     }
 }
 
@@ -2828,18 +2860,22 @@ async fn start_build(
             return;
         };
 
-        if let Err(err) =
-            main_powershell_for_task(task_key.as_str(), configured_command.as_str(), folder).await
-        {
-            send_status(session, "FAILED").await;
-            send_stdout_for_task(
-                session,
-                task_key.as_str(),
-                format!("Failed to start powershell session: {err}\n").as_str(),
-            )
-            .await;
-            return;
-        }
+        let mut output_rx =
+            match main_powershell_for_task(task_key.as_str(), configured_command.as_str(), folder)
+                .await
+            {
+                Ok(output_rx) => output_rx,
+                Err(err) => {
+                    send_status(session, "FAILED").await;
+                    send_stdout_for_task(
+                        session,
+                        task_key.as_str(),
+                        format!("Failed to start powershell session: {err}\n").as_str(),
+                    )
+                    .await;
+                    return;
+                }
+            };
         {
             let mut state = stdin_state.lock().await;
             state.task_key = Some(task_key.to_string());
@@ -2852,14 +2888,10 @@ async fn start_build(
         let mut utf8_pending = Vec::new();
 
         loop {
-            let blocking_task_key = task_key.clone();
-            let bytes = match actix_web::rt::task::spawn_blocking(move || {
-                power_out(blocking_task_key.as_str())
-            })
-            .await
-            {
-                Ok(Some(bytes)) => bytes,
-                _ => break,
+            let bytes = match output_rx.recv().await {
+                Ok(bytes) => bytes,
+                Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(broadcast::error::RecvError::Closed) => break,
             };
 
             utf8_pending.extend_from_slice(&bytes);
@@ -2869,9 +2901,8 @@ async fn start_build(
                 continue;
             }
 
-            append_task_history(task_key.as_str(), chunk.as_str()).await;
             state.feed(chunk.as_str());
-            send_powerline(session, &state, chunk.as_str()).await;
+            let _ = send_powerline(session, &state, chunk.as_str()).await;
         }
 
         send_status(session, "SUCCESS").await;
