@@ -4,7 +4,6 @@ use actix_ws::{Message, Session, handle};
 use portable_pty::{Child, CommandBuilder, PtySize, native_pty_system};
 use serde::Deserialize;
 use std::collections::VecDeque;
-use std::env;
 use std::fmt::{Display, Formatter, Write as _};
 use std::io::{Read, Write};
 use std::path::PathBuf;
@@ -14,6 +13,7 @@ use std::sync::{
 };
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{env, fs};
 
 use tokio::sync::{Mutex, broadcast, mpsc};
 
@@ -1263,6 +1263,12 @@ async fn process_action(
     actix_web::rt::spawn(async move {
         start_build(&mut build_session, build_stdin_state, action, task_key).await;
     });
+}
+
+pub async fn delete_previous_history(project: &str) {
+    if let Some(history_path) = all_history_file_path(project) {
+        let _ = fs::remove_file(&history_path);
+    }
 }
 
 async fn send_previous_history(action: &Action, session: &mut Session) {

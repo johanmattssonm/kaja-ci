@@ -2,7 +2,7 @@ use actix_web::http::header::ContentType;
 use actix_web::{HttpResponse, Responder, web};
 
 use crate::app::APP_DATA;
-use crate::runner::{RunGetParams, RunTaskError, start_run_task};
+use crate::runner::{RunGetParams, RunTaskError, delete_previous_history, start_run_task};
 
 async fn print_running_tasks_log(context: &str) {
     let app = APP_DATA.read().await;
@@ -44,6 +44,8 @@ async fn run_with_params(params: RunGetParams) -> impl Responder {
     } else {
         println!("Started {}", task.as_ref().unwrap());
     }
+
+    delete_previous_history(&params.project).await;
 
     match task {
         Ok(task_key) => {
