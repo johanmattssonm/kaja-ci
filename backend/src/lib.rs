@@ -100,8 +100,9 @@ pub async fn run_server(_session_key: String) -> io::Result<()> {
             .service(logs::latest_log_raw)
             .service(logs::history_page)
             .service(running::running)
-            .route("/runner", web::get().to(runner::websocket))
-            .route("/task", web::get().to(taskrunner::websocket))
+            .service(running::running_task)
+            .route("/runner", web::get().to(runner::control_ws))
+            .route("/task", web::get().to(taskrunner::info_ws))
     })
     .bind(("127.0.0.1", 2003))?
     .run()

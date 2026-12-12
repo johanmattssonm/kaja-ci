@@ -3,6 +3,7 @@ use actix_web::{HttpResponse, Responder, web};
 
 use kaja_html_macro::html;
 
+use crate::app::APP_DATA;
 use crate::branch::{current_branch_or_label, latest_commit_or_empty};
 use crate::logs::latest_metadata_for_project_action;
 use crate::runner::ProjectGetParams;
@@ -61,4 +62,17 @@ pub async fn running(params: web::Query<ProjectGetParams>) -> impl Responder {
     HttpResponse::Ok()
         .content_type(ContentType::html())
         .body(content)
+}
+
+#[actix_web::get("/running/task")]
+pub async fn running_task(params: web::Query<ProjectGetParams>) -> impl Responder {
+    let task_key = APP_DATA
+        .read()
+        .await
+        .running_task_key_for_project(params.project.as_str());
+
+    HttpResponse::Ok().json(serde_json::json!({
+        "ok": true,
+        "task_key": task_key,
+    }))
 }

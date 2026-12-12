@@ -920,15 +920,22 @@ mod tests {
     }
 }
 
-pub async fn websocket(
+pub async fn control_ws(
     req: HttpRequest,
     body: web::Payload,
 ) -> Result<actix_web::HttpResponse, Error> {
+    println!("New websocket request in runner");
+
     let (response, session, mut msg_stream) = handle(&req, body)?;
     let stdin_state = Arc::new(Mutex::new(BuildInputState::default()));
 
     actix_web::rt::spawn(async move {
         let mut session = session;
+
+        if let Ok(json) = serde_json::to_string(&test_action) {
+            let _ = send_ws_text(&mut session, json).await;
+        }
+
         while let Some(Ok(msg)) = msg_stream.recv().await {
             handle_message(msg, &mut session, stdin_state.clone()).await;
         }
@@ -1205,7 +1212,7 @@ async fn attach_to_running_task(
         loop {
             match stdout_rx.recv().await {
                 Ok(chunk) => {
-                    if attached_session.text(chunk).await.is_err() {
+                    if send_ws_text(&mut attached_session, chunk).await.is_err() {
                         break;
                     }
                 }
@@ -1267,19 +1274,19 @@ async fn process_attach_action(
     session: &mut Session,
     stdin_state: Arc<Mutex<BuildInputState>>,
 ) {
-    println!("Attach websocket");
-
     let Some(task_key) = action.task_key else {
         send_stdout(session, "Attach action is missing task_key.").await;
         send_status(session, "FAILED").await;
         return;
     };
 
+    println!("WebSocket attached to task: {task_key}");
+
     {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
         println!("Task to attatch {:?}", state.task_key);
-        sent_ping_all(session).await;
+        send_test_message(session, task_key.as_str()).await;
     }
 
     if use_powershell_mode() {
@@ -1324,20 +1331,26 @@ async fn process_attach_action(
     }
 }
 
-async fn sent_ping_all(session: &mut Session) {
-    println!("Sending ping");
+async fn send_test_message(session: &mut Session, task_key: &str) {
+    let message = format!("TEST_CONNECT_TO_TASK {task_key}");
+    println!("Sending test message to websocket: {message}");
 
     let action = ActionResponse {
-        stdout: Some("ping".to_string()),
-        action: "STDOUT".to_string(),
+        stdout: Some(message),
+        action: "TEST".to_string(),
         status: None,
         cursor_row: None,
         cursor_col: None,
     };
 
     if let Ok(json) = serde_json::to_string(&action) {
-        let _ = session.text(json).await;
+        let _ = send_ws_text(session, json).await;
     }
+}
+
+async fn send_ws_text(session: &mut Session, text: String) -> Result<(), actix_ws::Closed> {
+    println!("WS send {text}");
+    session.text(text).await
 }
 
 async fn send_stdout(session: &mut Session, line: &str) {
@@ -1350,7 +1363,7 @@ async fn send_stdout(session: &mut Session, line: &str) {
     };
 
     if let Ok(json) = serde_json::to_string(&action) {
-        let _ = session.text(json).await;
+        let _ = send_ws_text(session, json).await;
     }
 }
 
@@ -1421,7 +1434,7 @@ async fn send_powerline(session: &mut Session, state: &TerminalScreen, chunk: &s
     };
 
     if let Ok(json) = serde_json::to_string(&action) {
-        let _ = session.text(json).await;
+        let _ = send_ws_text(session, json).await;
     }
 }
 
@@ -1440,7 +1453,7 @@ pub async fn send_status(session: &mut Session, line: &str) {
     };
 
     if let Ok(json) = serde_json::to_string(&action) {
-        let _ = session.text(json).await;
+        let _ = send_ws_text(session, json).await;
     }
 }
 
@@ -1452,6 +1465,8 @@ async fn handle_message(
     match msg {
         Message::Text(text) => {
             let text = text.to_string();
+            println!("WS {text}");
+
             process_ws_message(text, session, stdin_state).await
         }
         Message::Close(_) => {}
@@ -2980,7 +2995,11 @@ async fn start_build(
         append_task_history(task_key.as_str(), packet.history_chunk.as_str()).await;
         let _ = stdout_tx.send(packet.websocket_payload.clone());
 
-        if session_open && session.text(packet.websocket_payload).await.is_err() {
+        if session_open
+            && send_ws_text(session, packet.websocket_payload)
+                .await
+                .is_err()
+        {
             session_open = false;
         }
 

@@ -446,8 +446,8 @@ struct TaskWebsocketParams {
     project: Option<String>,
 }
 
-pub async fn websocket(req: HttpRequest, body: web::Payload) -> Result<HttpResponse, Error> {
-    println!("New websocket request");
+pub async fn info_ws(req: HttpRequest, body: web::Payload) -> Result<HttpResponse, Error> {
+    println!("New websocket request in taskrunner");
 
     let requested_project = web::Query::<TaskWebsocketParams>::from_query(req.query_string())
         .ok()
@@ -501,7 +501,6 @@ pub async fn websocket(req: HttpRequest, body: web::Payload) -> Result<HttpRespo
 
     actix_web::rt::spawn(async move {
         println!("Spawn WS handle");
-        let _ = session.text("TESTMESSAGEINSOCKET").await;
 
         loop {
             tokio::select! {

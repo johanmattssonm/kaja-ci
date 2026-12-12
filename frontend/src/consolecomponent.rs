@@ -7,7 +7,7 @@ use gloo_net::websocket::{Message, futures::WebSocket};
 use kaja_web::prelude::*;
 use regex::Regex;
 use serde::Deserialize;
-use std::sync::LazyLock;
+use std::{cell::Cell, fmt::format, sync::LazyLock};
 use wasm_bindgen::{JsCast, JsValue, prelude::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
@@ -726,13 +726,22 @@ async fn start_task_with_command_from_nav(project: String, action: String, comma
 #[callback("connectToTask")]
 async fn connect_to_task(id: String, project: String) {
     log!("Connecting to task in", &project);
+    let task_key = format!("all-{}", project);
 
-    connect_console_view(
-        id,
-        "all-running-key".to_string(),
-        "all-running-key-connection-id".to_string(),
-    )
-    .await;
+    let Some(component) = get_element_by_id(id.as_str()) else {
+        error!("No console component found.", id.as_str());
+        return;
+    };
+
+    let connection_id = js_sys::Date::now().to_string();
+
+    let _ = component.set_attribute("task_key", task_key.as_str());
+    let _ = component.set_attribute("task_exited", "false");
+    let _ = component.set_attribute("connection_id", connection_id.as_str());
+
+    spawn_local(async move {
+        connect_console_view(id, task_key, connection_id).await;
+    });
 }
 
 #[derive(Deserialize)]
@@ -746,6 +755,25 @@ struct LatestLogResponse {
     ok: bool,
     found: bool,
     metadata: Option<LatestLogMetadata>,
+}
+
+#[derive(Deserialize)]
+struct RunningTaskResponse {
+    task_key: Option<String>,
+}
+
+async fn fetch_running_task_key(project: &str) -> Option<String> {
+    let endpoint = format!("/running/task?project={}", url_encode(project));
+
+    let response = gloo_net::http::Request::get(endpoint.as_str())
+        .send()
+        .await
+        .ok()?;
+    let body = response.text().await.ok()?;
+
+    serde_json::from_str::<RunningTaskResponse>(body.as_str())
+        .ok()?
+        .task_key
 }
 
 async fn fetch_latest_log_response(action: &str, project: &str) -> Option<LatestLogResponse> {
@@ -869,11 +897,18 @@ async fn connect_console_view(id: String, task_key: String, connection_id: Strin
         return;
     }
 
+    log!(
+        "WebSocket connected to runner, attaching to task",
+        &task_key
+    );
+
     let (mut ws_write, mut ws_read) = ws.unwrap().split();
     let (input_tx, mut input_rx) = mpsc::unbounded::<String>();
 
     spawn_local(async move {
         while let Some(message) = input_rx.next().await {
+            log!("WebSocket send", &message);
+
             if let Err(err) = ws_write.send(Message::Text(message)).await {
                 error!("Failed to send websocket message", format!("{err:?}"));
                 break;
@@ -911,6 +946,7 @@ async fn connect_console_view(id: String, task_key: String, connection_id: Strin
 
         match message {
             Ok(Message::Text(text)) => {
+                log!("WebSocket incoming line", &text);
                 process_build_output(id.as_str(), text);
             }
             Ok(Message::Bytes(_)) => {
@@ -1187,7 +1223,7 @@ fn setup_stdin_handler(id: &str, input_tx: mpsc::UnboundedSender<String>) {
         .add_event_listener_with_callback("keydown", output_keydown.as_ref().unchecked_ref())
         .is_err()
     {
-        gloo::console::error!("Failed to register output keydown handler");
+        error!("Failed to register output keydown handler");
         return;
     }
 
@@ -1200,7 +1236,7 @@ fn setup_stdin_handler(id: &str, input_tx: mpsc::UnboundedSender<String>) {
         .add_event_listener_with_callback("click", click_focus.as_ref().unchecked_ref())
         .is_err()
     {
-        gloo::console::error!("Failed to register output click handler");
+        error!("Failed to register output click handler");
         return;
     }
 
@@ -1222,7 +1258,7 @@ fn process_build_output(component_id: &str, chunk: String) {
     let element = match get_element_by_id(output_id.as_str()) {
         Some(element) => element,
         None => {
-            gloo::console::error!("No output box for build.");
+            error!("No output box for build.");
             return;
         }
     };
@@ -1230,7 +1266,7 @@ fn process_build_output(component_id: &str, chunk: String) {
     let resp: std::result::Result<ActionResponse, _> = serde_json::from_str(&chunk);
 
     if resp.is_err() {
-        gloo::console::error!("Invalid response", chunk);
+        error!("Invalid response", chunk);
         return;
     }
 
@@ -1247,9 +1283,9 @@ fn process_build_output(component_id: &str, chunk: String) {
 
         // an extra space is needed on powershell, add it
         let mut stdout = stdout;
+        let visible_stdout = ANSI_CSI_RE.replace_all(&stdout, "");
 
         // powershell issue
-        let visible_stdout = ANSI_CSI_RE.replace_all(&stdout, "");
         if !visible_stdout.ends_with(char::is_whitespace)
             && visible_stdout
                 .chars()
@@ -1307,7 +1343,7 @@ fn process_build_output(component_id: &str, chunk: String) {
         element.set_class_name("terminal-output");
 
         let Some(component) = ConsoleComponent::get_component(component_id) else {
-            gloo::console::error!("No console component found for output.", component_id);
+            error!("No console component found for output.", component_id);
             return;
         };
 

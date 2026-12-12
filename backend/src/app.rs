@@ -134,6 +134,17 @@ impl AppData {
         self.running_task_name.clone()
     }
 
+    pub fn running_task_key_for_project(&self, project: &str) -> Option<String> {
+        if self.running_task_name.is_empty() || self.running_project != project {
+            return None;
+        }
+
+        Some(format!(
+            "{}-{}",
+            self.running_task_name, self.running_project
+        ))
+    }
+
     pub fn terminal_count(&self) -> usize {
         self.tasks.len()
     }
