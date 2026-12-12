@@ -484,7 +484,17 @@ fn append_to_all_history_file(task_key: &str, project_folder: &str, output: &[u8
     }
 
     if let Some(path) = all_history_file_path(project_folder) {
-        append_output_to_raw_file(path.as_path(), output);
+        let mut file = match OpenOptions::new().create(true).append(true).open(path) {
+            Ok(file) => file,
+            Err(err) => {
+                eprintln!("Failed to open all history file: {}", err);
+                return;
+            }
+        };
+
+        if let Err(err) = file.write_all(output) {
+            eprintln!("Failed writing all history file: {}", err);
+        }
     }
 }
 

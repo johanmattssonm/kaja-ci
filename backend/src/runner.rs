@@ -1265,10 +1265,6 @@ async fn process_action(
     });
 }
 
-fn from_console_to_str(history: Vec<u8>) -> String {
-    String::from_utf8_lossy(&history).into_owned()
-}
-
 async fn send_previous_history(action: &Action, session: &mut Session) {
     let Some(project) = action.project.as_deref() else {
         eprintln!("No project in history call.");
@@ -1290,26 +1286,22 @@ async fn send_previous_history(action: &Action, session: &mut Session) {
         return;
     }
 
-    let history_as_string = from_console_to_str(history);
-
-    #[cfg(target_os = "windows")]
+    #[cfg(not(windows))]
     {
-        let power_history = ActionResponse {
-            stdout: Some(history_as_string),
-            action: "POWERLINE".to_string(),
-            status: None,
-            cursor_row: None,
-            cursor_col: None,
-        };
-
-        if let Ok(json) = serde_json::to_string(&power_history) {
-            let _ = send_ws_text(session, json).await;
-        }
+        todo!("History is not implemented for *nix.");
     }
 
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(windows)]
     {
-        send_stdout(session, &history_as_string).await;
+        let mut utf8_pending = history;
+        let output = decode_utf8_chunk(&mut utf8_pending);
+        if output.is_empty() {
+            return;
+        }
+
+        let mut state = TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
+        state.feed(output.as_str());
+        send_powerline(session, &state, output.as_str()).await;
     }
 }
 
