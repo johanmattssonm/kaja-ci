@@ -6,6 +6,7 @@ use std::collections::HashMap;
 pub struct Action {
     pub action: String,
     pub command: Option<String>,
+    pub log_all: bool,
     pub folder: Option<String>,
     pub stdin: Option<String>,
     pub task_key: Option<String>,

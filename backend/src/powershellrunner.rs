@@ -4,7 +4,6 @@ use crate::runner::{
     RunTaskError, TERMINAL_PTY_COLS, handle_detached_action_exit,
     start_detached_task_with_requested_key, wait_for_exit,
 };
-use crate::runner::{log_err, log_out};
 use chrono::{Local, SecondsFormat};
 use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
 use std::{
@@ -141,12 +140,14 @@ pub async fn main_powershell_for_task(
         move || match run_in_powershell(input_rx, output_tx, &command, &folder) {
             Ok(ok) => {
                 if let Ok(mut app) = APP_DATA.try_write() {
+                    app.running_task = None;
                     let _ = app.drop_task_by_key_with_status(task_key_owned.as_str(), Some(ok));
                 }
             }
             Err(err) => {
                 eprintln!("[main_powershell_for_task] run_in_powershell error: {err}");
                 if let Ok(mut app) = APP_DATA.try_write() {
+                    app.running_task = None;
                     let _ = app.drop_task_by_key_with_status(task_key_owned.as_str(), Some(false));
                 }
             }
@@ -273,6 +274,7 @@ pub async fn main_powershell_detached(
                     );
                 } else {
                     let mut app = APP_DATA.blocking_write();
+                    app.running_task = None;
                     let _ = app.drop_task_by_key_with_status(
                         detached_task_key_for_fail.as_str(),
                         Some(false),
@@ -283,6 +285,7 @@ pub async fn main_powershell_detached(
                 eprintln!("[main_powershell_detached] run loop error: {err}");
 
                 let mut app = APP_DATA.blocking_write();
+                app.running_task = None;
                 let _ = app
                     .drop_task_by_key_with_status(detached_task_key_for_fail.as_str(), Some(false));
             }

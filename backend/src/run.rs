@@ -4,33 +4,27 @@ use actix_web::{HttpResponse, Responder, web};
 use crate::app::APP_DATA;
 use crate::runner::{RunGetParams, RunTaskError, delete_previous_history, start_run_task};
 
-async fn print_running_tasks_log(context: &str) {
-    let app = APP_DATA.read().await;
-
-    let running_tasks: Vec<String> = app
-        .tasks
-        .iter()
-        .filter_map(|(task_key, _)| {
-            app.task_is_running(task_key.as_str())
-                .then_some(task_key.clone())
-        })
-        .collect();
-
-    if running_tasks.is_empty() {
-        println!("[{context}] running tasks: none");
-        return;
-    }
-
-    println!(
-        "[{context}] running tasks ({}): {}",
-        running_tasks.len(),
-        running_tasks.join(", ")
-    );
-}
-
 async fn run_with_params(params: RunGetParams) -> impl Responder {
     println!("/run {0}", params.task_key);
-    print_running_tasks_log("/run").await;
+
+    if let Some(cmd) = &params.command
+        && cmd != "terminal"
+    {
+        let app = APP_DATA.read().await;
+
+        if !app.running_project.is_empty() {
+            return HttpResponse::Conflict()
+                .content_type(ContentType::json())
+                .body(
+                    serde_json::json!({
+                        "ok": false,
+                        "message": "A task is already running. Can't create a new task until it finishes.",
+                        "task": &"".to_string(),
+                    })
+                    .to_string(),
+                );
+        }
+    }
 
     let task = start_run_task(
         params.project.clone(),
@@ -40,7 +34,7 @@ async fn run_with_params(params: RunGetParams) -> impl Responder {
     .await;
 
     if let Err(err) = &task {
-        println!("Failed to start task: {err}");
+        eprintln!("Failed to start task: {err}");
     } else {
         println!("Started {}", task.as_ref().unwrap());
     }
@@ -62,10 +56,12 @@ async fn run_with_params(params: RunGetParams) -> impl Responder {
                 _ => None,
             };
 
-            println!("failed running because {message}");
+            eprintln!("failed running because {message}");
 
             let mut status = match err {
-                RunTaskError::AlreadyRunning(_) => HttpResponse::Conflict(),
+                RunTaskError::AlreadyRunning(_) | RunTaskError::ConflictingTask(_) => {
+                    HttpResponse::Conflict()
+                }
                 RunTaskError::Internal(_) => HttpResponse::InternalServerError(),
                 RunTaskError::InvalidProjectFolder | RunTaskError::NoCommandConfigured(_) => {
                     HttpResponse::BadRequest()

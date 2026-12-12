@@ -17,6 +17,7 @@ use crate::taskrunner::send_task_status;
 pub struct AppData {
     pub running_project: String,
     pub running_task_name: String,
+    pub running_task_key: String,
     pub running_task: Option<Task>,
     pub tasks: HashMap<String, Task>,
     pub task_history: HashMap<String, Vec<u8>>,
@@ -49,6 +50,7 @@ pub static APP_DATA: LazyLock<RwLock<AppData>> = LazyLock::new(|| {
         running_project: String::new(),
         running_task: None,
         running_task_name: String::new(),
+        running_task_key: String::new(),
     })
 });
 
@@ -104,11 +106,11 @@ impl AppData {
     }
 
     pub fn reconcile_running_state(&mut self) {
-        if self.running_task_name.is_empty() || self.running_project.is_empty() {
+        if self.running_task_key.is_empty() {
             return;
         }
 
-        let running_key = format!("{}-{}", self.running_task_name, self.running_project);
+        let running_key = self.running_task_key.clone();
 
         if self.task_is_running(running_key.as_str()) {
             return;
@@ -123,6 +125,7 @@ impl AppData {
 
         self.running_task = None;
         self.running_task_name.clear();
+        self.running_task_key.clear();
         self.running_project.clear();
     }
 
@@ -135,14 +138,11 @@ impl AppData {
     }
 
     pub fn running_task_key_for_project(&self, project: &str) -> Option<String> {
-        if self.running_task_name.is_empty() || self.running_project != project {
+        if self.running_task_key.is_empty() || self.running_project != project {
             return None;
         }
 
-        Some(format!(
-            "{}-{}",
-            self.running_task_name, self.running_project
-        ))
+        Some(self.running_task_key.clone())
     }
 
     pub fn terminal_count(&self) -> usize {
@@ -170,7 +170,9 @@ impl AppData {
         };
         let project_folder = project_folder.replace('\\', "/");
 
-        let key = task_key.unwrap_or_else(|| format!("{}-{}", task_type, project_folder));
+        let key = task_key
+            .unwrap_or_else(|| format!("{}-{}", task_type, project_folder))
+            .replace('\\', "/");
 
         self.task_history.insert(key.clone(), Vec::new());
 
@@ -210,7 +212,12 @@ impl AppData {
         };
 
         if task_type != "terminal" {
-            self.register_builder_task(task.clone(), task_type.clone(), project_folder.clone())?;
+            self.register_builder_task(
+                task.clone(),
+                key.clone(),
+                task_type.clone(),
+                project_folder.clone(),
+            )?;
         }
 
         self.tasks.insert(key.clone(), task);
@@ -221,11 +228,18 @@ impl AppData {
     fn register_builder_task(
         &mut self,
         task: Task,
+        task_key: String,
         task_type: String,
         project_folder: String,
     ) -> Result<(), String> {
+        if !self.running_task_key.is_empty() && self.task_is_running(self.running_task_key.as_str())
+        {
+            return Ok(());
+        }
+
         self.running_project = project_folder;
         self.running_task_name = task_type;
+        self.running_task_key = task_key;
         self.running_task = Some(task);
 
         Ok(())
@@ -254,7 +268,7 @@ impl AppData {
         key: &str,
         ok: Option<bool>,
     ) -> Result<(), String> {
-        let running_key = format!("{}-{}", self.running_task_name, self.running_project);
+        let running_key = self.running_task_key.clone();
 
         let (status_action, status_project): (Option<String>, Option<String>) =
             if running_key == key {
@@ -272,6 +286,7 @@ impl AppData {
             if running_key == key {
                 self.running_task = None;
                 self.running_task_name.clear();
+                self.running_task_key.clear();
                 self.running_project.clear();
                 let completed_action = status_action
                     .clone()
@@ -335,6 +350,7 @@ impl AppData {
         if running_key == key {
             self.running_task = None;
             self.running_task_name.clear();
+            self.running_task_key.clear();
             self.running_project.clear();
         }
 
@@ -422,9 +438,7 @@ impl AppData {
 
         task.power_channels = Some(power_channels.clone());
 
-        if self.running_task.as_ref().is_some_and(|_| {
-            format!("{}-{}", self.running_task_name, self.running_project) == task_key
-        }) {
+        if self.running_task.is_some() && self.running_task_key == task_key {
             if let Some(running_task) = self.running_task.as_mut() {
                 running_task.power_channels = Some(power_channels);
             }

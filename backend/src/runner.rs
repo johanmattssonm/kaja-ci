@@ -66,7 +66,7 @@ macro_rules! eprintln {
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
 
-use crate::app::{APP_DATA, all_history_file_path, load_all_history_file};
+use crate::app::{APP_DATA, Task, all_history_file_path, load_all_history_file};
 use crate::clone::{
     clone_target_dir_from_command, ensure_project_ci_defaults, ensure_project_in_settings,
 };
@@ -91,6 +91,7 @@ pub enum RunTaskError {
     InvalidProjectFolder,
     NoCommandConfigured(String),
     Internal(String),
+    ConflictingTask(String),
 }
 
 impl Display for RunTaskError {
@@ -104,6 +105,13 @@ impl Display for RunTaskError {
                 write!(f, "No command configured for action '{}'.", action_name)
             }
             Self::Internal(message) => write!(f, "{message}"),
+            Self::ConflictingTask(action_name) => {
+                write!(
+                    f,
+                    "Can't run '{}' while another task is running.",
+                    action_name
+                )
+            }
         }
     }
 }
@@ -1400,6 +1408,66 @@ async fn send_previous_history(action: &Action, session: &mut Session) {
     }
 }
 
+async fn is_conflict(action: &Action) -> bool {
+    let app = APP_DATA.read().await;
+
+    println!(
+        "all for project {:?}     {:?}",
+        action.project.as_deref(),
+        Some(app.running_project.as_str())
+    );
+
+    let task_key = action.task_key.as_deref().unwrap_or_default();
+    let is_terminal = task_key.starts_with("terminal-");
+    let same_project = action.project.as_deref() == Some(app.running_project.as_str());
+    let running_task_key = app.running_task_key_for_project(app.running_project.as_str());
+    let matching_key = action.task_key.is_some() && action.task_key == running_task_key;
+
+    println!(
+        "is_terminal: {:?}     {:?}     {:?}",
+        is_terminal,
+        &task_key,
+        Some("terminal")
+    );
+
+    println!(
+        "matching_key????       {:?}     {:?} ",
+        action.task_key.as_ref(),
+        running_task_key
+    );
+
+    println!(
+        "same_project????       {:?}     {:?} ",
+        action.project.as_deref(),
+        Some(app.running_project.as_str()),
+    );
+
+    if is_terminal {
+        println!("is_terminal");
+        return false;
+    }
+
+    if matching_key {
+        println!(
+            "matching_key {:?} {:?} ",
+            action.task_key.as_ref(),
+            running_task_key
+        );
+        return false;
+    }
+
+    if !same_project && app.running_project != "".to_string() {
+        println!("not same_project");
+        return true;
+    }
+
+    if action.log_all {
+        return false;
+    }
+
+    true
+}
+
 async fn process_attach_action(
     action: Action,
     session: &mut Session,
@@ -1415,22 +1483,39 @@ async fn process_attach_action(
 
     let mut all_rx = None;
 
-    {
-        // FIXME: new action type for this called ALL_STDOUT
-        let app = APP_DATA.read().await;
+    if is_conflict(&action).await {
+        if action.log_all {
+            if let Some(path) = action
+                .project
+                .as_deref()
+                .and_then(all_history_file_path)
+                .filter(|path| path.is_file())
+            {
+                let content = load_all_history_file(&path);
+                send_stdout(session, String::from_utf8_lossy(&content).as_ref()).await;
+                let _ = session.clone().close(None).await;
+                return;
+            }
+        }
 
-        println!(
-            "all for project {:?}     {:?}",
-            action.project.as_deref(),
-            Some(app.running_project.as_str())
-        );
+        send_test_message(
+            "There is already another task running.",
+            session,
+            task_key.as_str(),
+        )
+        .await;
+        return;
+    }
+
+    if !task_key.starts_with("terminal-") {
+        let app = APP_DATA.read().await;
 
         if action.project.as_deref() == Some(app.running_project.as_str()) {
             all_rx = Some(all_stream().subscribe());
         }
     }
 
-    {
+    if !task_key.starts_with("terminal-") {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
         println!("Task to attatch {:?}", state.task_key);
@@ -2440,6 +2525,7 @@ async fn start_detached_action(
     let action = Action {
         action: action_name.clone(),
         command,
+        log_all: false,
         folder: Some(normalized_project_folder.clone()),
         stdin: None,
         task_key: Some(task_key.clone()),
@@ -2467,6 +2553,15 @@ async fn start_detached_action_powershell(
     action: &Action,
     raw_history_file_name: Option<String>,
 ) -> Result<String, RunTaskError> {
+    {
+        let app = APP_DATA.read().await;
+
+        if !app.running_project.is_empty() && !action {
+            eprintln!("A ci task is already running.");
+            return Err(RunTaskError::ConflictingTask(action.action.clone()));
+        }
+    }
+
     let action_name = action.action.as_str();
     println!("start_detached_action_powershell {action_name}");
 
@@ -3162,6 +3257,12 @@ async fn start_build(
 
     let status = wait_for_exit(child);
     unregister_process(&action).await;
+    {
+        let mut app = APP_DATA.write().await;
+        app.running_task = None;
+        app.running_task_name.clear();
+        app.running_project.clear();
+    }
 
     if let Ok(status) = status {
         let exit_code = status.exit_code();

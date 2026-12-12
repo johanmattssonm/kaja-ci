@@ -25,8 +25,8 @@ fn resolve_task_key(app: &AppData, params: &AbortParams) -> Option<String> {
         return Some(project.to_string());
     }
 
-    if app.running_project == project && !app.running_task_name.is_empty() {
-        return Some(format!("{}-{}", app.running_task_name, app.running_project));
+    if app.running_project == project && !app.running_task_key.is_empty() {
+        return Some(app.running_task_key.clone());
     }
 
     None

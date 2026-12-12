@@ -25,6 +25,9 @@ struct Console {
     #[attribute]
     log_action: String,
 
+    #[attribute("log-all")]
+    log_all: bool,
+
     #[attribute]
     action: String,
 
@@ -172,6 +175,7 @@ impl ConsoleComponent {
             .get_attribute::<String>("project")
             .unwrap_or_default()
             .replace('\\', "/");
+
         try_inner_text("#status", "Connecting...");
 
         let connection_id = js_sys::Date::now().to_string();
@@ -180,8 +184,10 @@ impl ConsoleComponent {
             let _ = component.set_attribute("connection_id", connection_id.as_str());
         }
 
+        let log_all: bool = self.get_attribute("log-all").unwrap_or_default();
+
         spawn_local(async move {
-            connect_console_view(component_id, task_key, project, connection_id).await;
+            connect_console_view(component_id, task_key, project, connection_id, log_all).await;
         });
     }
 
@@ -611,7 +617,7 @@ fn render_running_task_status(_message: &str, running_task_key: &str, project: &
 
     let href = task_href(running_task_key, project);
     let content = html! {{
-        There is already a <a href="$href">task</a> running.
+        There is already a task running.
     }};
 
     status.set_inner_html(content.as_str());
@@ -756,7 +762,7 @@ async fn connect_to_task(id: String, project: String) {
             let _ = component.set_attribute("task_key", task_key.as_str());
         }
 
-        connect_console_view(id, task_key, project, connection_id).await;
+        connect_console_view(id, task_key, project, connection_id, true).await;
     });
 }
 
@@ -908,6 +914,7 @@ async fn connect_console_view(
     task_key: String,
     project: String,
     connection_id: String,
+    log_all: bool,
 ) {
     let ws = WebSocket::open("ws://127.0.0.1:2003/runner");
 
@@ -944,6 +951,7 @@ async fn connect_console_view(
 
     let attach_action = Action {
         action: "attach".to_string(),
+        log_all: log_all,
         folder: None,
         command: None,
         stdin: None,
@@ -1084,6 +1092,7 @@ fn send_stdin_with_action(
     let action = Action {
         action: action_name.to_string(),
         command: None,
+        log_all: false,
         folder: None,
         stdin: Some(stdin),
         task_key: None,
