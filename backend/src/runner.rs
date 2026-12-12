@@ -108,7 +108,7 @@ impl Display for RunTaskError {
             Self::ConflictingTask(action_name) => {
                 write!(
                     f,
-                    "Can't run '{}' while another task is running.",
+                    "Can't start '{}' while another task is running.",
                     action_name
                 )
             }
@@ -2556,7 +2556,7 @@ async fn start_detached_action_powershell(
     {
         let app = APP_DATA.read().await;
 
-        if !app.running_project.is_empty() && !action {
+        if !app.running_project.is_empty() && !requested_task_key.starts_with("terminal-") {
             eprintln!("A ci task is already running.");
             return Err(RunTaskError::ConflictingTask(action.action.clone()));
         }
