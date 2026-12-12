@@ -1267,6 +1267,8 @@ async fn process_attach_action(
     session: &mut Session,
     stdin_state: Arc<Mutex<BuildInputState>>,
 ) {
+    println!("Attach websocket");
+
     let Some(task_key) = action.task_key else {
         send_stdout(session, "Attach action is missing task_key.").await;
         send_status(session, "FAILED").await;
@@ -1276,6 +1278,8 @@ async fn process_attach_action(
     {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
+        println!("Task to attatch {:?}", state.task_key);
+        sent_ping_all(session).await;
     }
 
     if use_powershell_mode() {
@@ -1317,6 +1321,22 @@ async fn process_attach_action(
 
     if let Some(status) = final_status {
         send_status(session, status).await;
+    }
+}
+
+async fn sent_ping_all(session: &mut Session) {
+    println!("Sending ping");
+
+    let action = ActionResponse {
+        stdout: Some("ping".to_string()),
+        action: "STDOUT".to_string(),
+        status: None,
+        cursor_row: None,
+        cursor_col: None,
+    };
+
+    if let Ok(json) = serde_json::to_string(&action) {
+        let _ = session.text(json).await;
     }
 }
 

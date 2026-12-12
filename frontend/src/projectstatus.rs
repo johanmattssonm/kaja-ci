@@ -387,6 +387,8 @@ impl ProjectStatusComponent {
 
 #[callback("goTo")]
 async fn go_to(url: String) {
+    log!("go to", &url);
+
     let Some(window) = web_sys::window() else {
         return;
     };

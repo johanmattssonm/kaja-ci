@@ -1,4 +1,8 @@
 use actix_files as fs;
+use actix_web::body::MessageBody;
+use actix_web::dev::{ServiceRequest, ServiceResponse};
+use actix_web::http::header::{self, HeaderValue};
+use actix_web::middleware::{Next, from_fn};
 use actix_web::{App, HttpServer, web};
 use std::io;
 use std::path::PathBuf;
@@ -33,6 +37,21 @@ fn font_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../font")
 }
 
+async fn no_cache_headers(
+    req: ServiceRequest,
+    next: Next<impl MessageBody>,
+) -> Result<ServiceResponse<impl MessageBody>, actix_web::Error> {
+    let mut res = next.call(req).await?;
+    let headers = res.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate, max-age=0"),
+    );
+    headers.insert(header::PRAGMA, HeaderValue::from_static("no-cache"));
+    headers.insert(header::EXPIRES, HeaderValue::from_static("0"));
+    Ok(res)
+}
+
 fn favicon_ico_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../public/favicon.ico")
 }
@@ -47,6 +66,7 @@ pub async fn run_server(_session_key: String) -> io::Result<()> {
     let favicon_ico = favicon_ico_path();
     HttpServer::new(move || {
         App::new()
+            .wrap(from_fn(no_cache_headers))
             .service(fs::Files::new("/pkg", pkg_dir.clone()))
             .service(fs::Files::new("/font", fonts_dir.clone()))
             .route(
@@ -79,6 +99,7 @@ pub async fn run_server(_session_key: String) -> io::Result<()> {
             .service(logs::latest_log)
             .service(logs::latest_log_raw)
             .service(logs::history_page)
+            .service(running::running)
             .route("/runner", web::get().to(runner::websocket))
             .route("/task", web::get().to(taskrunner::websocket))
     })

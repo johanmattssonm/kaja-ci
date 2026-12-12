@@ -441,11 +441,13 @@ pub fn send_task_status_with_running_and_message(
     }
 }
 
+#[derive(Deserialize)]
+struct TaskWebsocketParams {
+    project: Option<String>,
+}
+
 pub async fn websocket(req: HttpRequest, body: web::Payload) -> Result<HttpResponse, Error> {
-    #[derive(Deserialize)]
-    struct TaskWebsocketParams {
-        project: Option<String>,
-    }
+    println!("New websocket request");
 
     let requested_project = web::Query::<TaskWebsocketParams>::from_query(req.query_string())
         .ok()
@@ -478,6 +480,8 @@ pub async fn websocket(req: HttpRequest, body: web::Payload) -> Result<HttpRespo
         && !sent_initial_status
         && is_run_all_running(requested_project.as_str())
     {
+        println!("Fallback.");
+
         let fallback_running_status = TaskRunningStatus {
             ok: true,
             running: true,
@@ -496,6 +500,9 @@ pub async fn websocket(req: HttpRequest, body: web::Payload) -> Result<HttpRespo
     }
 
     actix_web::rt::spawn(async move {
+        println!("Spawn WS handle");
+        let _ = session.text("TESTMESSAGEINSOCKET").await;
+
         loop {
             tokio::select! {
                 incoming = msg_stream.recv() => {

@@ -61,8 +61,6 @@ struct Console {
 
 impl Component for ConsoleComponent {
     fn connected(&self) {
-        log!("Connecting ConsoleComponent");
-
         let id = self.get_id();
         let action: String = self.get_attribute("action").unwrap_or_default();
         let project: String = self.get_attribute("project").unwrap_or_default();
@@ -501,6 +499,7 @@ enum AbortReason {
     AlreadyExited,
     NoTaskKey,
     InternalError,
+    Internal,
 }
 
 #[derive(Deserialize)]
@@ -725,19 +724,19 @@ async fn start_task_with_command_from_nav(project: String, action: String, comma
 }
 
 #[callback("connectToTask")]
-async fn connect_to_task(project: String) {
-    start_and_connect_console_view_with_command("CONNECT_RUNNING", &project, "");
-}
+async fn connect_to_task(id: String, project: String) {
+    log!("Connecting to task in", &project);
 
-#[derive(Deserialize)]
-struct StatusResponse {
-    project: String,
-    task: String,
+    connect_console_view(
+        id,
+        "all-running-key".to_string(),
+        "all-running-key-connection-id".to_string(),
+    )
+    .await;
 }
 
 #[derive(Deserialize)]
 struct LatestLogMetadata {
-    raw_file: String,
     #[serde(default)]
     latest_built_commit: String,
 }
@@ -747,29 +746,6 @@ struct LatestLogResponse {
     ok: bool,
     found: bool,
     metadata: Option<LatestLogMetadata>,
-}
-
-fn build_task_key(action: &str, folder: &str) -> String {
-    format!("{}-{}", action, folder)
-}
-
-async fn fetch_running_builder_task_key(action: &str, project: &str) -> Option<String> {
-    let response = gloo_net::http::Request::get("/status").send().await.ok()?;
-    let body = response.text().await.ok()?;
-    let status: StatusResponse = serde_json::from_str(body.as_str()).ok()?;
-
-    if status.task.is_empty() || status.project.is_empty() || status.task == "terminal" {
-        return None;
-    }
-
-    if status.task != action || status.project != project {
-        return None;
-    }
-
-    Some(build_task_key(
-        status.task.as_str(),
-        status.project.as_str(),
-    ))
 }
 
 async fn fetch_latest_log_response(action: &str, project: &str) -> Option<LatestLogResponse> {
@@ -825,7 +801,10 @@ async fn start_and_connect_console_view(action: &str, project: &str) {
 }
 
 async fn start_and_connect_console_view_with_command(action: &str, project: &str, command: &str) {
+    log!("action", action);
+
     let command = (!command.is_empty()).then_some(command);
+
     let Some(task_key) = start_task(project, action, command).await else {
         error!("No task started.");
         return;
@@ -881,10 +860,12 @@ async fn connect_console_view(id: String, task_key: String, connection_id: Strin
     let ws = WebSocket::open("ws://127.0.0.1:2003/runner");
 
     if ws.is_err() {
-        gloo::console::error!("Failed to open websocket");
+        error!("Failed to open websocket");
+
         if is_active_console_connection(id.as_str(), task_key.as_str(), connection_id.as_str()) {
             try_inner_text("#status", "Disconnected");
         }
+
         return;
     }
 
@@ -894,7 +875,7 @@ async fn connect_console_view(id: String, task_key: String, connection_id: Strin
     spawn_local(async move {
         while let Some(message) = input_rx.next().await {
             if let Err(err) = ws_write.send(Message::Text(message)).await {
-                gloo::console::error!("Failed to send websocket message", format!("{err:?}"));
+                error!("Failed to send websocket message", format!("{err:?}"));
                 break;
             }
         }
@@ -913,13 +894,13 @@ async fn connect_console_view(id: String, task_key: String, connection_id: Strin
     let json_string = match serde_json::to_string(&attach_action) {
         Ok(json) => json,
         Err(err) => {
-            gloo::console::error!("Failed to serialize attach action", format!("{err:?}"));
+            error!("Failed to serialize attach action", format!("{err:?}"));
             return;
         }
     };
 
     if let Err(err) = input_tx.unbounded_send(json_string) {
-        gloo::console::error!("Failed to enqueue attach action", format!("{err:?}"));
+        error!("Failed to enqueue attach action", format!("{err:?}"));
         return;
     }
 
@@ -1254,6 +1235,7 @@ fn process_build_output(component_id: &str, chunk: String) {
     }
 
     let resp = resp.unwrap();
+    log!("action in ws", &resp.action);
 
     if resp.status.is_some() {
         handle_status(component_id, resp);
@@ -1341,14 +1323,14 @@ fn process_build_output(component_id: &str, chunk: String) {
 
 fn handle_status(component_id: &str, line: ActionResponse) {
     if line.status.is_none() {
-        gloo::console::error!("No status");
+        error!("No status");
         return;
     }
 
     let status = line.status.unwrap();
 
     let Some(component) = get_element_by_id(component_id) else {
-        gloo::console::error!(
+        error!(
             "No console component found for status update.",
             component_id
         );

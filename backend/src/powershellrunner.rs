@@ -16,6 +16,15 @@ use std::{
 };
 use tokio::sync::{broadcast, mpsc as tokio_mpsc};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbortTaskReason {
+    Aborted,
+    TaskNotFound,
+    NotRunning,
+    AlreadyExited,
+    Internal,
+}
+
 pub fn power_in(task_key: &str, input: Vec<u8>) -> anyhow::Result<()> {
     let input_tx = {
         let app = APP_DATA
@@ -34,13 +43,26 @@ pub fn power_in(task_key: &str, input: Vec<u8>) -> anyhow::Result<()> {
         .map_err(|_| anyhow::anyhow!("power input receiver dropped"))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AbortTaskReason {
-    Aborted,
-    TaskNotFound,
-    NotRunning,
-    AlreadyExited,
-    Internal,
+pub fn power_out(task_key: &str) -> Option<Vec<u8>> {
+    let output_rx = {
+        let app = APP_DATA.try_read().ok()?;
+        app.tasks
+            .get(task_key)
+            .and_then(|task| task.power_channels.as_ref())?
+            .output_rx
+            .clone()
+    };
+
+    let rx = output_rx.lock().ok()?;
+    let output = rx.recv().ok()?;
+
+    if !output.is_empty()
+        && let Ok(mut app) = APP_DATA.try_write()
+    {
+        app.append_task_history(task_key, output.as_slice());
+    }
+
+    Some(output)
 }
 
 pub fn abort_task(task_key: &str) -> Result<AbortTaskReason, anyhow::Error> {
@@ -82,28 +104,6 @@ pub fn abort_task(task_key: &str) -> Result<AbortTaskReason, anyhow::Error> {
     eprintln!("[abort_task] task {task_key} exited with code: {exit_code}");
 
     Ok(AbortTaskReason::Aborted)
-}
-
-pub fn power_out(task_key: &str) -> Option<Vec<u8>> {
-    let output_rx = {
-        let app = APP_DATA.try_read().ok()?;
-        app.tasks
-            .get(task_key)
-            .and_then(|task| task.power_channels.as_ref())?
-            .output_rx
-            .clone()
-    };
-
-    let rx = output_rx.lock().ok()?;
-    let output = rx.recv().ok()?;
-
-    if !output.is_empty()
-        && let Ok(mut app) = APP_DATA.try_write()
-    {
-        app.append_task_history(task_key, output.as_slice());
-    }
-
-    Some(output)
 }
 
 pub async fn main_powershell_for_task(

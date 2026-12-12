@@ -15,7 +15,7 @@ use wasm_bindgen_futures::spawn_local;
 thread_local! {
     static BUILD_STATUS_COMPONENT_IDS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static BUILD_STATUS_COMPONENT_BY_PROJECT: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
-    static BUILD_STATUS_CACHE_BY_PROJECT: RefCell<HashMap<String, CachedBuildStatus>> = RefCell::new(HashMap::new());
+
     static BUILD_STATUS_FETCH_IN_FLIGHT: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
     static BUILD_STATUS_WS_BY_PROJECT: RefCell<HashMap<String, AbortHandle>> = RefCell::new(HashMap::new());
 }
@@ -92,7 +92,7 @@ impl Component for BuildStatusComponent {
         }
 
         ensure_build_status_page_handlers();
-        load_latest_build_status(id.clone(), project.clone());
+        load_latest_build_status(project.clone());
         start_build_status_connection(project);
     }
 
@@ -132,7 +132,7 @@ impl Component for BuildStatusComponent {
             stop_build_status_connection_if_unused(old_value);
         }
 
-        load_latest_build_status(id.clone(), project.clone());
+        load_latest_build_status(project.clone());
         start_build_status_connection(project);
     }
 }
@@ -190,7 +190,7 @@ fn resume_build_status_connections(_event: web_sys::Event) {
         };
 
         let project: String = component.get_attribute("project").unwrap_or_default();
-        load_latest_build_status(id.clone(), project.clone());
+        load_latest_build_status(project.clone());
         start_build_status_connection(project);
     }
 }
@@ -352,16 +352,8 @@ fn connect_task_ws(project: String, abort_registration: futures_util::future::Ab
     });
 }
 
-fn load_latest_build_status(id: String, project: String) {
+fn load_latest_build_status(project: String) {
     if project.is_empty() {
-        return;
-    }
-
-    let cached =
-        BUILD_STATUS_CACHE_BY_PROJECT.with(|cache| cache.borrow().get(project.as_str()).cloned());
-
-    if let Some(cached) = cached {
-        render_status(id.as_str(), cached.href.as_str(), cached.label.as_str());
         return;
     }
 
@@ -396,10 +388,6 @@ fn load_latest_build_status(id: String, project: String) {
         });
 
         if let Some(cached) = cached {
-            BUILD_STATUS_CACHE_BY_PROJECT.with(|cache| {
-                cache.borrow_mut().insert(project.clone(), cached.clone());
-            });
-
             let component_id = BUILD_STATUS_COMPONENT_BY_PROJECT
                 .with(|by_project| by_project.borrow().get(project.as_str()).cloned());
 
@@ -412,10 +400,6 @@ fn load_latest_build_status(id: String, project: String) {
             }
             return;
         }
-
-        BUILD_STATUS_CACHE_BY_PROJECT.with(|cache| {
-            cache.borrow_mut().remove(project.as_str());
-        });
 
         let component_id = BUILD_STATUS_COMPONENT_BY_PROJECT
             .with(|by_project| by_project.borrow().get(project.as_str()).cloned());

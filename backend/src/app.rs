@@ -103,24 +103,6 @@ impl AppData {
         task_key.starts_with("terminal-")
     }
 
-    fn find_running_builder_task_key(&self) -> Option<String> {
-        self.tasks.iter().find_map(|(task_key, task)| {
-            if Self::has_terminal_task_key(task_key.as_str()) {
-                return None;
-            }
-
-            if Self::is_task_command_running(task) {
-                return Some(task_key.clone());
-            }
-
-            None
-        })
-    }
-
-    pub fn running_builder_task_key(&self) -> Option<String> {
-        self.find_running_builder_task_key()
-    }
-
     pub fn reconcile_running_state(&mut self) {
         if self.running_task_name.is_empty() || self.running_project.is_empty() {
             return;
