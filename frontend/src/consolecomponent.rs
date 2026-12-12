@@ -724,8 +724,9 @@ async fn start_task_with_command_from_nav(project: String, action: String, comma
     .await;
 }
 
-fn build_task_key(project: &str, action: &str) -> String {
-    format!("{}-{}", action, project)
+#[callback("connectToTask")]
+async fn connect_to_task(project: String) {
+    start_and_connect_console_view_with_command("CONNECT_RUNNING", &project, "");
 }
 
 #[derive(Deserialize)]
@@ -748,6 +749,10 @@ struct LatestLogResponse {
     metadata: Option<LatestLogMetadata>,
 }
 
+fn build_task_key(action: &str, folder: &str) -> String {
+    format!("{}-{}", action, folder)
+}
+
 async fn fetch_running_builder_task_key(action: &str, project: &str) -> Option<String> {
     let response = gloo_net::http::Request::get("/status").send().await.ok()?;
     let body = response.text().await.ok()?;
@@ -762,8 +767,8 @@ async fn fetch_running_builder_task_key(action: &str, project: &str) -> Option<S
     }
 
     Some(build_task_key(
-        status.project.as_str(),
         status.task.as_str(),
+        status.project.as_str(),
     ))
 }
 
@@ -829,7 +834,7 @@ async fn start_and_connect_console_view_with_command(action: &str, project: &str
     log!("Started ", &task_key);
 
     let Some(component) = get_element("console-component") else {
-        gloo::console::error!("No console component found.");
+        error!("No console component found.");
         return;
     };
 
@@ -843,18 +848,18 @@ async fn start_and_connect_console_view_with_command(action: &str, project: &str
         .set_attribute("task_key", task_key.as_str())
         .is_err()
     {
-        gloo::console::error!("Failed to set task_key attribute on console component.");
+        error!("Failed to set task_key attribute on console component.");
     }
 
     if component.set_attribute("task_exited", "false").is_err() {
-        gloo::console::error!("Failed to set task_exited attribute on console component.");
+        error!("Failed to set task_exited attribute on console component.");
     }
 
     if component
         .set_attribute("connect", task_key.as_str())
         .is_err()
     {
-        gloo::console::error!("Failed to set connect attribute on console component.");
+        error!("Failed to set connect attribute on console component.");
     }
 
     log!("Started hand over focus");

@@ -39,12 +39,12 @@ struct Settings {
 impl Component for SettingsComponent {
     fn connected(&self) {
         let id = self.get_id();
-        gloo::console::error!("Connected:", &id);
+        log!("Connected Settings Form:", &id);
         self.render();
     }
 
     fn disconnected(&self) {
-        gloo::console::error!("Disconnected:", self.get_id());
+        error!("Disconnected:", self.get_id());
     }
 
     fn attribute_changed(&self, _name: &str, _old_value: &str, _new_value: &str) {}
@@ -56,7 +56,7 @@ impl SettingsComponent {
         let element = match get_element_by_id(&id) {
             Some(element) => element,
             None => {
-                gloo::console::error!("No root element for build component");
+                error!("No root element for build component");
                 return;
             }
         };

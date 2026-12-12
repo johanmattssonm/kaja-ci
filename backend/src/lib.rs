@@ -18,6 +18,7 @@ mod logs;
 mod powershellrunner;
 mod run;
 mod runner;
+mod running;
 mod settings;
 mod settingsfile;
 mod status;

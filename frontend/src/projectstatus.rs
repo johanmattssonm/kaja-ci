@@ -165,6 +165,8 @@ fn resume_project_status_components(_event: web_sys::Event) {
 impl ProjectStatusComponent {
     fn reload_settings(id: String, project: String) {
         spawn_local(async move {
+            log!("buttons for", &project);
+
             let settings = load_settings(&project).await;
             let element = get_element_by_id(&id);
 
@@ -339,39 +341,40 @@ impl ProjectStatusComponent {
                 <p class="project-status-branch">Branch: <code>$branch</code></p>
                 <build-status project="$project"></build-status>
                 <div class="project-actions">
-                <button class="project-action-button" data-project="$project" onclick="runAll(this.dataset.project)">Run</button>
+                    <button class="project-action-button" data-project="$project" onclick="runAll(this.dataset.project)">Run</button>
 
-                <rust>
-                    for task in ordered_tasks.iter() {
-                        let task_label = task.0.as_str();
-                        let task_action = task.1.trim();
-                        let task_key = task_action.to_ascii_lowercase();
+                    <rust>
+                        for task in ordered_tasks.iter() {
+                            let task_label = task.0.as_str();
+                            let task_action = task.1.trim();
+                            let task_key = task_action.to_ascii_lowercase();
 
-                        match task_key.as_str() {
-                            "clean" => {
-                                <markup>
-                                    <button class="project-action-button" onclick="goTo('/clean?project=$(encoded_project)')">Clean</button>
-                                </markup>
-                            }
-                            "terminal" => {
-                                <markup>
-                                    <button class="project-action-button" onclick="goTo('/terminal?project=$(encoded_project)')">Terminal</button>
-                                </markup>
-                            }
-                            _ => {
-                                let custom_label = task_label.trim();
-                                let encoded_task_action = js_sys::encode_uri_component(task_action).to_string();
-
-                                if !custom_label.is_empty() {
+                            match task_key.as_str() {
+                                "clean" => {
                                     <markup>
-                                        <button class="project-action-button" onclick="goTo('/custom?project=$(encoded_project)&custom_label=$(encoded_task_action)')">$custom_label</button>
+                                        <button class="project-action-button" onclick="goTo('/clean?project=$(encoded_project)')">Clean</button>
                                     </markup>
+                                }
+                                "terminal" => {
+                                    <markup>
+                                        <button class="project-action-button" onclick="goTo('/terminal?project=$(encoded_project)')">Terminal</button>
+                                    </markup>
+                                }
+                                _ => {
+                                    let custom_label = task_label.trim();
+                                    let encoded_task_action = js_sys::encode_uri_component(task_action).to_string();
+
+                                    if !custom_label.is_empty() {
+                                        <markup>
+                                            <button class="project-action-button" onclick="goTo('/custom?project=$(encoded_project)&custom_label=$(encoded_task_action)')">$custom_label</button>
+                                        </markup>
+                                    }
                                 }
                             }
                         }
-                    }
-                </rust>
+                    </rust>
 
+                    <button class="project-action-button" onclick="goTo('/running?project=$(encoded_project)')">Show Running Task</button>
                     <button class="project-action-button" onclick="goTo('/settings?project=$(encoded_project)')">Settings</button>
                     <button class="project-action-button" onclick="goTo('/history?project=$(encoded_project)')">History</button>
                 </div>

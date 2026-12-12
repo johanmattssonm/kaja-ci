@@ -2,6 +2,7 @@ use chrono::{Local, SecondsFormat};
 use portable_pty::Child;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt::{self, Display};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
