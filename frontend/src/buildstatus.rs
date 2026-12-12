@@ -76,7 +76,10 @@ impl Component for BuildStatusComponent {
         let id = self.get_id();
         self.render();
 
-        let project = self.get_attribute::<String>("project").unwrap_or_default();
+        let project = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
 
         BUILD_STATUS_COMPONENT_IDS.with(|ids| {
             ids.borrow_mut().insert(id.clone());
@@ -98,7 +101,10 @@ impl Component for BuildStatusComponent {
 
     fn disconnected(&self) {
         let id = self.get_id();
-        let project = self.get_attribute::<String>("project").unwrap_or_default();
+        let project = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
         remove_build_status_connection(id.as_str(), Some(project.as_str()));
     }
 
@@ -110,7 +116,10 @@ impl Component for BuildStatusComponent {
         }
 
         let id = self.get_id();
-        let project = self.get_attribute::<String>("project").unwrap_or_default();
+        let project = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
 
         let previous_id = BUILD_STATUS_COMPONENT_BY_PROJECT.with(|by_project| {
             let mut by_project = by_project.borrow_mut();
@@ -189,7 +198,10 @@ fn resume_build_status_connections(_event: web_sys::Event) {
             continue;
         };
 
-        let project: String = component.get_attribute("project").unwrap_or_default();
+        let project: String = component
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
         load_latest_build_status(project.clone());
         start_build_status_connection(project);
     }
@@ -201,7 +213,8 @@ fn build_status_component_ids() -> Vec<String> {
 
 fn pause_build_status_connection(id: &str) {
     let project = BuildStatusComponent::get_component(id)
-        .and_then(|component| component.get_attribute::<String>("project"));
+        .and_then(|component| component.get_attribute::<String>("project"))
+        .map(|project| project.replace('\\', "/"));
 
     let Some(project) = project.filter(|value| !value.is_empty()) else {
         return;

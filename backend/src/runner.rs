@@ -8,7 +8,7 @@ use std::fmt::{Display, Formatter, Write as _};
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::{
-    Arc, RwLock as StdRwLock,
+    Arc, OnceLock, RwLock as StdRwLock,
     atomic::{AtomicU64, Ordering},
 };
 use std::thread;
@@ -21,6 +21,47 @@ const TASK_IDLE_TIMEOUT_SECONDS: u64 = 60 * 60;
 const TASK_IDLE_CHECK_INTERVAL_SECONDS: u64 = 30;
 pub const TERMINAL_PTY_ROWS: u16 = 20;
 pub const TERMINAL_PTY_COLS: u16 = 113;
+const ALL_STREAM_CAPACITY: usize = 4096;
+
+static ALL_STREAM: OnceLock<broadcast::Sender<String>> = OnceLock::new();
+
+fn all_stream() -> &'static broadcast::Sender<String> {
+    ALL_STREAM.get_or_init(|| broadcast::channel(ALL_STREAM_CAPACITY).0)
+}
+
+pub fn publish_all_stdout(text: &str) {
+    if let Some(payload) = stdout_response_json(text.to_string()) {
+        let _ = all_stream().send(payload);
+    }
+}
+
+// Log lines from this module and powershellrunner.rs are printed and streamed to `all-` attaches.
+macro_rules! log_out {
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        std::println!("{line}");
+        crate::runner::publish_all_stdout(format!("{line}\r\n").as_str());
+    }};
+}
+
+macro_rules! log_err {
+    ($($arg:tt)*) => {{
+        let line = format!($($arg)*);
+        std::eprintln!("{line}");
+        crate::runner::publish_all_stdout(format!("{line}\r\n").as_str());
+    }};
+}
+
+pub(crate) use log_err;
+pub(crate) use log_out;
+
+macro_rules! println {
+    ($($arg:tt)*) => { log_out!($($arg)*) };
+}
+
+macro_rules! eprintln {
+    ($($arg:tt)*) => { log_err!($($arg)*) };
+}
 
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
@@ -1094,11 +1135,33 @@ async fn flush_pending_powershell_stdin(task_key: &str, stdin_state: Arc<Mutex<B
     }
 }
 
+fn attach_to_all_stream(session: &Session, mut all_rx: broadcast::Receiver<String>) {
+    let mut forward_session = session.clone();
+
+    actix_web::rt::spawn(async move {
+        loop {
+            match all_rx.recv().await {
+                Ok(payload) => {
+                    if forward_session.text(payload).await.is_err() {
+                        break;
+                    }
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    std::eprintln!("All stream lagged, skipped {skipped} lines.");
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 async fn attach_to_powershell_session(
     session: &mut Session,
     stdin_state: Arc<Mutex<BuildInputState>>,
     task_key: &str,
 ) -> bool {
+    println!("Attaching to key {task_key}");
+
     // Snapshot and subscribe under one read guard: the drainer appends and broadcasts
     // under the write lock, so no chunk can fall between the two.
     let (history, output_rx) = {
@@ -1192,28 +1255,27 @@ fn spawn_log_forwarder(session: &Session, source: LogSource) {
                 let mut state =
                     TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
                 let mut utf8_pending = Vec::new();
-                let mut exit_status: Option<&'static str> = None;
 
                 loop {
                     let chunk = match output_rx.recv().await {
                         Ok(chunk) => chunk,
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!("Log forwarder lagged, skipped {skipped} output chunks.");
+                            continue;
+                        }
                         Err(broadcast::error::RecvError::Closed) => break,
                     };
 
                     utf8_pending.extend_from_slice(&chunk);
                     let output = decode_utf8_chunk(&mut utf8_pending);
+
                     if output.is_empty() {
                         continue;
                     }
 
-                    if output.contains("OK. Exited with code: 0") {
-                        exit_status = Some("SUCCESS");
-                    } else if output.contains("OK. Exited with code:") {
-                        exit_status = Some("FAILED");
-                    }
-
+                    std::println!("Forwarder: {}", output.trim_end());
                     state.feed(output.as_str());
+
                     if send_powerline(&mut forward_session, &state, output.as_str())
                         .await
                         .is_err()
@@ -1223,10 +1285,6 @@ fn spawn_log_forwarder(session: &Session, source: LogSource) {
                         break;
                     }
                 }
-
-                if let Some(status) = exit_status {
-                    send_status(&mut forward_session, status).await;
-                }
             });
         }
         LogSource::Broadcast(mut stdout_rx) => {
@@ -1234,11 +1292,15 @@ fn spawn_log_forwarder(session: &Session, source: LogSource) {
                 loop {
                     match stdout_rx.recv().await {
                         Ok(chunk) => {
+                            std::println!("{}", chunk.trim_end());
                             if send_ws_text(&mut forward_session, chunk).await.is_err() {
                                 break;
                             }
                         }
-                        Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                            eprintln!("Log forwarder lagged, skipped {skipped} output chunks.");
+                            continue;
+                        }
                         Err(broadcast::error::RecvError::Closed) => break,
                     }
                 }
@@ -1351,12 +1413,35 @@ async fn process_attach_action(
 
     println!("WebSocket attached to task: {task_key}");
 
+    let mut all_rx = None;
+
+    {
+        // FIXME: new action type for this called ALL_STDOUT
+        let app = APP_DATA.read().await;
+
+        println!(
+            "all for project {:?}     {:?}",
+            action.project.as_deref(),
+            Some(app.running_project.as_str())
+        );
+
+        if action.project.as_deref() == Some(app.running_project.as_str()) {
+            all_rx = Some(all_stream().subscribe());
+        }
+    }
+
     {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
         println!("Task to attatch {:?}", state.task_key);
-        send_test_message(session, task_key.as_str()).await;
+        send_test_message("TEST_MESSAGE_START", session, task_key.as_str()).await;
         send_previous_history(&action, session).await;
+        send_test_message("TEST_MESSAGE_HISTORY_SENT", session, task_key.as_str()).await;
+    }
+
+    if let Some(all_rx) = all_rx {
+        attach_to_all_stream(session, all_rx);
+        return;
     }
 
     if use_powershell_mode() {
@@ -1401,8 +1486,8 @@ async fn process_attach_action(
     }
 }
 
-async fn send_test_message(session: &mut Session, task_key: &str) {
-    let message = format!("TEST_CONNECT_TO_TASK {task_key}");
+async fn send_test_message(mess: &str, session: &mut Session, task_key: &str) {
+    let message = format!("{mess} {task_key}");
     println!("Sending test message to websocket: {message}");
 
     let action = ActionResponse {
@@ -1419,7 +1504,7 @@ async fn send_test_message(session: &mut Session, task_key: &str) {
 }
 
 async fn send_ws_text(session: &mut Session, text: String) -> Result<(), actix_ws::Closed> {
-    println!("WS send {text}");
+    std::println!("WS send {text}");
     session.text(text).await
 }
 

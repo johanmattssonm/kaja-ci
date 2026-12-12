@@ -63,7 +63,10 @@ impl Component for ProjectStatusComponent {
 
         ensure_project_status_page_handlers();
 
-        let project: String = self.get_attribute("project").unwrap_or_default();
+        let project: String = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
 
         Self::reload_settings(id.clone(), project.clone());
 
@@ -90,7 +93,10 @@ impl Component for ProjectStatusComponent {
     fn attribute_changed(&self, name: &str, old_value: &str, new_value: &str) {
         if name == "project" && old_value != new_value {
             let id = self.get_id();
-            let project: String = self.get_attribute("project").unwrap_or_default();
+            let project: String = self
+                .get_attribute::<String>("project")
+                .unwrap_or_default()
+                .replace('\\', "/");
             Self::reload_settings(id, project);
         }
 
@@ -144,7 +150,8 @@ fn resume_project_status_components(_event: web_sys::Event) {
 
         let project = component
             .get_attribute::<String>("project")
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .replace('\\', "/");
 
         ProjectStatusComponent::reload_settings(id.clone(), project.clone());
 
@@ -223,7 +230,10 @@ impl ProjectStatusComponent {
             }
         };
 
-        let project: String = self.get_attribute("project").unwrap_or_default();
+        let project: String = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
         let custom_actions: Vec<CustomCommand> = self.get_attribute("custom").unwrap_or_default();
         let branch: String = self
             .get_attribute("branch")

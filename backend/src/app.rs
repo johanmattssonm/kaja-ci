@@ -168,6 +168,7 @@ impl AppData {
             eprintln!("No project folder.");
             return Err("No project folder.".to_string());
         };
+        let project_folder = project_folder.replace('\\', "/");
 
         let key = task_key.unwrap_or_else(|| format!("{}-{}", task_type, project_folder));
 
@@ -240,7 +241,7 @@ impl AppData {
             return Err("No project folder".to_string());
         };
 
-        let key = format!("{}-{}", task_type, project_folder);
+        let key = format!("{}-{}", task_type, project_folder.replace('\\', "/"));
         self.drop_task_by_key(key.as_str())
     }
 
@@ -495,6 +496,8 @@ fn append_to_all_history_file(task_key: &str, project_folder: &str, output: &[u8
         if let Err(err) = file.write_all(output) {
             eprintln!("Failed writing all history file: {}", err);
         }
+
+        crate::runner::publish_all_stdout(String::from_utf8_lossy(output).as_ref());
     }
 }
 

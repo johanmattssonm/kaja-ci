@@ -63,7 +63,10 @@ impl Component for ConsoleComponent {
     fn connected(&self) {
         let id = self.get_id();
         let action: String = self.get_attribute("action").unwrap_or_default();
-        let project: String = self.get_attribute("project").unwrap_or_default();
+        let project: String = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
         let file: String = self.get_attribute("file").unwrap_or_default();
         let log_action: String = self.get_attribute("log_action").unwrap_or_default();
 
@@ -165,7 +168,10 @@ impl ConsoleComponent {
         }
 
         let task_key = new_value.to_string();
-        let project: String = self.get_attribute("project").unwrap_or_default();
+        let project: String = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
         try_inner_text("#status", "Connecting...");
 
         let connection_id = js_sys::Date::now().to_string();
@@ -193,7 +199,10 @@ impl ConsoleComponent {
         let existing_output = get_element_by_id(output_id.as_str())
             .map(|output| (output.inner_html(), output.class_name()));
 
-        let project: String = self.get_attribute("project").unwrap_or_default();
+        let project: String = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
         let action: String = self.get_attribute("action").unwrap_or_default();
         let task_key: String = self.get_attribute("task_key").unwrap_or_default();
         let has_connected: bool = self.get_attribute("has_connected").unwrap_or(false);
@@ -628,7 +637,7 @@ fn task_href(task_key: &str, project: &str) -> String {
 #[callback("exportLogPlainText")]
 fn export_log_plain_text() {
     let Some(console) = get_element("console-component") else {
-        gloo::console::error!("No console component found.");
+        error!("No console component found.");
         return;
     };
 
@@ -638,7 +647,7 @@ fn export_log_plain_text() {
     let output_id = format!("{}-output", component_id);
 
     let Some(output) = get_element_by_id(output_id.as_str()) else {
-        gloo::console::error!("No output box for log view component.");
+        error!("No output box for log view component.");
         return;
     };
 
@@ -650,13 +659,13 @@ fn export_log_plain_text() {
     }
 
     let Some(window) = web_sys::window() else {
-        gloo::console::error!("Failed to export plain text log: window unavailable.");
+        error!("Failed to export plain text log: window unavailable.");
         try_inner_text("#status", "Failed to export plain text log.");
         return;
     };
 
     let Some(document) = window.document() else {
-        gloo::console::error!("Failed to export plain text log: document unavailable.");
+        error!("Failed to export plain text log: document unavailable.");
         try_inner_text("#status", "Failed to export plain text log.");
         return;
     };
@@ -674,13 +683,13 @@ fn export_log_plain_text() {
     blob_opts.set_type("text/plain;charset=utf-8");
 
     let Ok(blob) = web_sys::Blob::new_with_str_sequence_and_options(&parts, &blob_opts) else {
-        gloo::console::error!("Failed to export plain text log: blob creation failed.");
+        error!("Failed to export plain text log: blob creation failed.");
         try_inner_text("#status", "Failed to export plain text log.");
         return;
     };
 
     let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
-        gloo::console::error!("Failed to export plain text log: object URL creation failed.");
+        error!("Failed to export plain text log: object URL creation failed.");
         try_inner_text("#status", "Failed to export plain text log.");
         return;
     };
@@ -727,7 +736,6 @@ async fn start_task_with_command_from_nav(project: String, action: String, comma
 #[callback("connectToTask")]
 async fn connect_to_task(id: String, project: String) {
     log!("Connecting to task in", &project);
-    let task_key = format!("all-{}", project);
 
     let Some(component) = get_element_by_id(id.as_str()) else {
         error!("No console component found.", id.as_str());
@@ -736,11 +744,18 @@ async fn connect_to_task(id: String, project: String) {
 
     let connection_id = js_sys::Date::now().to_string();
 
-    let _ = component.set_attribute("task_key", task_key.as_str());
     let _ = component.set_attribute("task_exited", "false");
     let _ = component.set_attribute("connection_id", connection_id.as_str());
 
     spawn_local(async move {
+        let task_key = fetch_running_task_key(project.as_str())
+            .await
+            .unwrap_or_else(|| format!("all-{}", project));
+
+        if let Some(component) = get_element_by_id(id.as_str()) {
+            let _ = component.set_attribute("task_key", task_key.as_str());
+        }
+
         connect_console_view(id, task_key, project, connection_id).await;
     });
 }
@@ -804,7 +819,10 @@ async fn refresh_latest_built_commit(component_id: String) {
     };
 
     let action = component.get_attribute("action").unwrap_or_default();
-    let project = component.get_attribute("project").unwrap_or_default();
+    let project = component
+        .get_attribute("project")
+        .unwrap_or_default()
+        .replace('\\', "/");
 
     if action.trim().is_empty()
         || project.trim().is_empty()
@@ -948,6 +966,10 @@ async fn connect_console_view(
 
     while let Some(message) = ws_read.next().await {
         if !is_active_console_connection(id.as_str(), task_key.as_str(), connection_id.as_str()) {
+            log!(
+                "Dropping websocket lines, connection is no longer active",
+                &task_key
+            );
             break;
         }
 

@@ -61,7 +61,10 @@ impl SettingsComponent {
             }
         };
 
-        let project: String = self.get_attribute("project").unwrap_or_default();
+        let project: String = self
+            .get_attribute::<String>("project")
+            .unwrap_or_default()
+            .replace('\\', "/");
         let git: String = self.get_attribute("git").unwrap_or_default();
         let build: String = self.get_attribute("build").unwrap_or_default();
         let test: String = self.get_attribute("test").unwrap_or_default();
@@ -411,7 +414,9 @@ async fn save_settings(id: String) {
         return;
     };
 
-    let project: Option<String> = component.get_attribute("project");
+    let project: Option<String> = component
+        .get_attribute::<String>("project")
+        .map(|project| project.replace('\\', "/"));
     let Some(project) = project else {
         gloo::console::error!("Project is not set in settings.");
         return;

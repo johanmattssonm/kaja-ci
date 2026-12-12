@@ -4,6 +4,7 @@ use crate::runner::{
     RunTaskError, TERMINAL_PTY_COLS, handle_detached_action_exit,
     start_detached_task_with_requested_key, wait_for_exit,
 };
+use crate::runner::{log_err, log_out};
 use chrono::{Local, SecondsFormat};
 use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
 use std::{
