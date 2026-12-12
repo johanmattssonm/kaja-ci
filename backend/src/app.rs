@@ -2,7 +2,7 @@ use chrono::{Local, SecondsFormat};
 use portable_pty::Child;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fmt::{self, Display};
+
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -370,6 +370,7 @@ impl AppData {
 
         if let Some(files) = self.task_history_files.get(key) {
             append_output_to_raw_file(files.raw_path.as_path(), output);
+            append_to_all_history_file(key, files.project.as_str(), output);
         }
 
         if let Some(task) = self.tasks.get_mut(key) {
@@ -393,6 +394,8 @@ impl AppData {
             .entry(task_key.to_string())
             .or_default()
             .extend_from_slice(output);
+
+        append_to_all_history_file(task_key, project, output);
 
         if let Some(files) = create_history_files(task_key, action, project, raw_history_file_name)
         {
@@ -439,15 +442,50 @@ impl AppData {
 }
 
 pub fn log_base_dir() -> PathBuf {
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".kaja-ci").join("logs");
-    }
-
-    PathBuf::from(".kaja-ci").join("logs")
+    crate::settingsfile::kaja_ci_base_dir()
+        .map(|base| base.join("logs"))
+        .unwrap_or_else(|_| PathBuf::from(".kaja-ci").join("logs"))
 }
 
 pub fn ensure_log_base_dir_exists() -> std::io::Result<()> {
     fs::create_dir_all(log_base_dir().as_path())
+}
+
+fn project_log_name(project_folder: &str) -> Option<&str> {
+    project_folder
+        .trim()
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())
+}
+
+pub fn all_history_file_path(project_folder: &str) -> Option<PathBuf> {
+    let name = project_log_name(project_folder)?;
+    Some(log_base_dir().join(format!("{name}-all.raw")))
+}
+
+pub fn load_all_history_file(path: &Path) -> Vec<u8> {
+    match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(err) => {
+            eprintln!(
+                "Failed to read all history file {}: {}",
+                path.display(),
+                err
+            );
+            Vec::new()
+        }
+    }
+}
+
+fn append_to_all_history_file(task_key: &str, project_folder: &str, output: &[u8]) {
+    if AppData::has_terminal_task_key(task_key) {
+        return;
+    }
+
+    if let Some(path) = all_history_file_path(project_folder) {
+        append_output_to_raw_file(path.as_path(), output);
+    }
 }
 
 fn create_history_files(

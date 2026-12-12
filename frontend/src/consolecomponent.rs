@@ -165,6 +165,7 @@ impl ConsoleComponent {
         }
 
         let task_key = new_value.to_string();
+        let project: String = self.get_attribute("project").unwrap_or_default();
         try_inner_text("#status", "Connecting...");
 
         let connection_id = js_sys::Date::now().to_string();
@@ -174,7 +175,7 @@ impl ConsoleComponent {
         }
 
         spawn_local(async move {
-            connect_console_view(component_id, task_key, connection_id).await;
+            connect_console_view(component_id, task_key, project, connection_id).await;
         });
     }
 
@@ -740,7 +741,7 @@ async fn connect_to_task(id: String, project: String) {
     let _ = component.set_attribute("connection_id", connection_id.as_str());
 
     spawn_local(async move {
-        connect_console_view(id, task_key, connection_id).await;
+        connect_console_view(id, task_key, project, connection_id).await;
     });
 }
 
@@ -884,7 +885,12 @@ fn is_active_console_connection(component_id: &str, task_key: &str, connection_i
     active_task_key == task_key && active_connection_id == connection_id
 }
 
-async fn connect_console_view(id: String, task_key: String, connection_id: String) {
+async fn connect_console_view(
+    id: String,
+    task_key: String,
+    project: String,
+    connection_id: String,
+) {
     let ws = WebSocket::open("ws://127.0.0.1:2003/runner");
 
     if ws.is_err() {
@@ -924,6 +930,7 @@ async fn connect_console_view(id: String, task_key: String, connection_id: Strin
         command: None,
         stdin: None,
         task_key: Some(task_key.clone()),
+        project: Some(project.clone()),
     };
 
     let json_string = match serde_json::to_string(&attach_action) {
@@ -1058,6 +1065,7 @@ fn send_stdin_with_action(
         folder: None,
         stdin: Some(stdin),
         task_key: None,
+        project: None,
     };
 
     let json = serde_json::to_string(&action);

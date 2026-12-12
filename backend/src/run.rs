@@ -36,7 +36,6 @@ async fn run_with_params(params: RunGetParams) -> impl Responder {
         params.project.clone(),
         params.task_key.clone(),
         params.command.clone(),
-        None,
     )
     .await;
 

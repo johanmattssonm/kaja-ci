@@ -25,7 +25,7 @@ pub const TERMINAL_PTY_COLS: u16 = 113;
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
 
-use crate::app::APP_DATA;
+use crate::app::{APP_DATA, all_history_file_path, load_all_history_file};
 use crate::clone::{
     clone_target_dir_from_command, ensure_project_ci_defaults, ensure_project_in_settings,
 };
@@ -932,10 +932,6 @@ pub async fn control_ws(
     actix_web::rt::spawn(async move {
         let mut session = session;
 
-        if let Ok(json) = serde_json::to_string(&test_action) {
-            let _ = send_ws_text(&mut session, json).await;
-        }
-
         while let Some(Ok(msg)) = msg_stream.recv().await {
             handle_message(msg, &mut session, stdin_state.clone()).await;
         }
@@ -1269,12 +1265,60 @@ async fn process_action(
     });
 }
 
+fn from_console_to_str(history: Vec<u8>) -> String {
+    String::from_utf8_lossy(&history).into_owned()
+}
+
+async fn send_previous_history(action: &Action, session: &mut Session) {
+    let Some(project) = action.project.as_deref() else {
+        eprintln!("No project in history call.");
+        return;
+    };
+
+    let Some(history_path) = all_history_file_path(project) else {
+        eprintln!("No project name in history call: {}", project);
+        return;
+    };
+
+    let history = load_all_history_file(history_path.as_path());
+
+    if history.is_empty() {
+        println!(
+            "No history in log all file: {}",
+            history_path.to_string_lossy().replace('\\', "/")
+        );
+        return;
+    }
+
+    let history_as_string = from_console_to_str(history);
+
+    #[cfg(target_os = "windows")]
+    {
+        let power_history = ActionResponse {
+            stdout: Some(history_as_string),
+            action: "POWERLINE".to_string(),
+            status: None,
+            cursor_row: None,
+            cursor_col: None,
+        };
+
+        if let Ok(json) = serde_json::to_string(&power_history) {
+            let _ = send_ws_text(session, json).await;
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        send_stdout(session, &history_as_string).await;
+    }
+}
+
 async fn process_attach_action(
     action: Action,
     session: &mut Session,
     stdin_state: Arc<Mutex<BuildInputState>>,
 ) {
-    let Some(task_key) = action.task_key else {
+    let Some(ref task_key) = action.task_key else {
         send_stdout(session, "Attach action is missing task_key.").await;
         send_status(session, "FAILED").await;
         return;
@@ -1287,6 +1331,7 @@ async fn process_attach_action(
         state.task_key = Some(task_key.clone());
         println!("Task to attatch {:?}", state.task_key);
         send_test_message(session, task_key.as_str()).await;
+        send_previous_history(&action, session).await;
     }
 
     if use_powershell_mode() {
@@ -2140,17 +2185,10 @@ pub async fn start_run_task(
     project_folder: String,
     run_task_key: String,
     command: Option<String>,
-    raw_history_file_name: Option<String>,
 ) -> Result<String, RunTaskError> {
     let action_name = run_task_key;
 
-    start_detached_action(
-        action_name.as_str(),
-        project_folder,
-        command,
-        raw_history_file_name,
-    )
-    .await
+    start_detached_action(action_name.as_str(), project_folder, command).await
 }
 
 async fn check_requested_task_state(
@@ -2259,7 +2297,6 @@ async fn start_detached_action(
     action_name: &str,
     project_folder: String,
     command: Option<String>,
-    raw_history_file_name: Option<String>,
 ) -> Result<String, RunTaskError> {
     if !folder_exists(project_folder.as_str()) {
         return Err(RunTaskError::InvalidProjectFolder);
@@ -2291,12 +2328,12 @@ async fn start_detached_action(
         folder: Some(normalized_project_folder.clone()),
         stdin: None,
         task_key: Some(task_key.clone()),
+        project: Some(normalized_project_folder.clone()),
     };
 
     if use_powershell_mode() {
         println!("Powershell enabled, running.");
-        return start_detached_action_powershell(task_key.as_str(), &action, raw_history_file_name)
-            .await;
+        return start_detached_action_powershell(task_key.as_str(), &action, None).await;
     }
 
     println!("Regular *nix shell.");
@@ -2304,7 +2341,7 @@ async fn start_detached_action(
         task_key.as_str(),
         action_name.as_str(),
         normalized_project_folder.as_str(),
-        raw_history_file_name,
+        None,
         action,
     )
     .await

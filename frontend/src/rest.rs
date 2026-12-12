@@ -9,6 +9,7 @@ pub struct Action {
     pub folder: Option<String>,
     pub stdin: Option<String>,
     pub task_key: Option<String>,
+    pub project: Option<String>,
 }
 
 #[allow(dead_code)]

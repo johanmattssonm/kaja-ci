@@ -817,7 +817,7 @@ fn task_href(action: &str, project: &str) -> String {
 
 async fn run_task_from_run_all(project: &str, task_key: &str) -> bool {
     let mut rx = task_status_channel().subscribe();
-    let task_result = start_run_task(project.to_string(), task_key.to_string(), None, None).await;
+    let task_result = start_run_task(project.to_string(), task_key.to_string(), None).await;
 
     match task_result {
         Ok(started_key) => {
