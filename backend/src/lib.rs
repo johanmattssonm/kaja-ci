@@ -87,6 +87,7 @@ pub async fn run_server(_session_key: String) -> io::Result<()> {
             .service(settings::settings_page)
             .service(settings::save_settings)
             .service(settings::load_settings)
+            .service(settings::remove_project)
             .service(abort::abort)
             .service(clean::clean)
             .service(terminal::terminal)

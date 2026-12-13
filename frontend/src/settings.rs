@@ -269,6 +269,15 @@ impl SettingsComponent {
             </div>
 
             <button id="save-button-$id" class="settings-save-button" onclick="saveSettings('$id')">Save</button>
+            <button id="delete-button-$id" class="settings-delete-button" onclick="deleteProject('$id')">Delete Project</button>
+            <dialog id="delete-dialog-$id" class="delete-project-dialog">
+                <p>Are you sure? This cannot be undone.</p>
+                <p id="delete-dialog-status"></p>
+                <div class="delete-project-dialog-actions">
+                    <button type="button" onclick="cancelDeleteProject('$id')">Cancel</button>
+                    <button type="button" class="settings-delete-button" onclick="confirmDeleteProject('$id')">Delete</button>
+                </div>
+            </dialog>
         }};
 
         element.set_inner_html(content.as_str());
@@ -405,6 +414,75 @@ async fn add_cusom_command(id: String) {
     }
 
     component.render();
+}
+
+#[callback("deleteProject")]
+async fn delete_project(id: String) {
+    set_delete_dialog_open(id.as_str(), true);
+}
+
+#[callback("confirmDeleteProject")]
+async fn confirm_delete_project(id: String) {
+    let Some(component) = SettingsComponent::get_component(&id) else {
+        gloo::console::error!("No component");
+        return;
+    };
+
+    let Some(project) = component
+        .get_attribute::<String>("project")
+        .map(|project| project.replace('\\', "/"))
+    else {
+        gloo::console::error!("Project is not set in settings.");
+        return;
+    };
+
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+
+    let encoded_project = js_sys::encode_uri_component(project.as_str()).to_string();
+    let endpoint = format!("/remove-project?project={}", encoded_project);
+    let result = Request::post(endpoint.as_str()).send().await;
+
+    match result {
+        Ok(response) if response.ok() => {
+            let _ = window.location().set_href("/");
+        }
+        Ok(response) => {
+            gloo::console::error!(
+                "Remove project failed with status",
+                response.status().to_string()
+            );
+            try_inner_text("#delete-dialog-status", "Failed to delete project.");
+        }
+        Err(err) => {
+            gloo::console::error!("Remove project request failed:", err.to_string());
+            try_inner_text("#delete-dialog-status", "Failed to delete project.");
+        }
+    }
+}
+
+#[callback("cancelDeleteProject")]
+async fn cancel_delete_project(id: String) {
+    set_delete_dialog_open(id.as_str(), false);
+}
+
+fn set_delete_dialog_open(id: &str, open: bool) {
+    let Some(element) = get_element_by_id(format!("delete-dialog-{}", id).as_str()) else {
+        gloo::console::error!("No delete dialog");
+        return;
+    };
+
+    let Ok(dialog) = element.dyn_into::<web_sys::HtmlDialogElement>() else {
+        gloo::console::error!("Delete dialog is not a dialog element");
+        return;
+    };
+
+    if open {
+        let _ = dialog.show_modal();
+    } else {
+        dialog.close();
+    }
 }
 
 #[callback("saveSettings")]

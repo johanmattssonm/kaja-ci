@@ -17,7 +17,7 @@ js-sys = "0.3.107"
 kaja-html-macro = "1.0.5"
 kaja-web-component = "1.0.2"
 wasm-bindgen = "0.2.130"
-web-sys = { version = "0.3.107", features = ["Window", "Document", "Element", "Event", "EventTarget", "Navigator", "HtmlElement", "HtmlInputElement", "KeyboardEvent"] }
+web-sys = { version = "0.3.107", features = ["Window", "Document", "Element", "Event", "EventTarget", "Navigator", "HtmlElement", "HtmlDialogElement", "HtmlInputElement", "KeyboardEvent"] }
 futures-util = "0.3"
 futures-channel = "0.3"
 wasm-bindgen-futures = "0.4"

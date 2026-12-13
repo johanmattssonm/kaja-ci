@@ -177,6 +177,38 @@ pub async fn load_settings(params: web::Query<ProjectGetParams>) -> impl Respond
         .body(content)
 }
 
+#[actix_web::post("/remove-project")]
+pub async fn remove_project(params: web::Query<ProjectGetParams>) -> impl Responder {
+    let project = params.project.replace('\\', "/");
+
+    let mut app_settings = match crate::clone::load_settings() {
+        Ok(app_settings) => app_settings,
+        Err(err) => {
+            eprintln!("Failed to load settings: {err}");
+            return HttpResponse::InternalServerError().json(serde_json::json!({
+                "ok": false,
+                "message": err
+            }));
+        }
+    };
+
+    app_settings
+        .projects
+        .retain(|existing| existing.replace('\\', "/") != project);
+
+    if let Err(err) = crate::clone::save_settings(&app_settings) {
+        eprintln!("Failed to save settings: {err}");
+        return HttpResponse::InternalServerError().json(serde_json::json!({
+            "ok": false,
+            "message": err
+        }));
+    }
+
+    taskrunner::notify_scheduler_reload();
+
+    HttpResponse::Ok().json(serde_json::json!({ "ok": true }))
+}
+
 fn load_settings_for_ui(project_path: &std::path::Path) -> BuildCommands {
     let defaults = BuildCommands::default();
 
