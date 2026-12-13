@@ -1392,20 +1392,22 @@ async fn send_previous_history(action: &Action, session: &mut Session) {
         return;
     }
 
+    let mut utf8_pending = history;
+    let output = decode_utf8_chunk(&mut utf8_pending);
+
+    if output.is_empty() {
+        println!("Histoty file was empty",);
+        return;
+    }
+
     #[cfg(not(windows))]
     {
-        todo!("History is not implemented for *nix.");
+        send_stdout(session, output.as_str()).await;
         return;
     }
 
     #[cfg(windows)]
     {
-        let mut utf8_pending = history;
-        let output = decode_utf8_chunk(&mut utf8_pending);
-        if output.is_empty() {
-            return;
-        }
-
         let mut state = TerminalScreen::new(TERMINAL_PTY_ROWS as usize, TERMINAL_PTY_COLS as usize);
         state.feed(output.as_str());
         let _ = send_powerline(session, &state, output.as_str()).await;
