@@ -460,6 +460,7 @@ async fn abort_task(
         .map_err(|_| "Failed to send abort request.".to_string())?;
 
     let response_ok = response.ok();
+
     let payload: AbortResponse = response
         .json()
         .await
@@ -488,6 +489,7 @@ async fn abort_current_task(project: String) {
 
     let task_key: Option<String> =
         get_element("console-component").and_then(|component| component.get_attribute("task_key"));
+
     let task_key = task_key.filter(|value| !value.is_empty());
 
     let abort_result = if let Some(task_key) = task_key {
@@ -495,19 +497,6 @@ async fn abort_current_task(project: String) {
     } else {
         abort_task(None, Some(project.as_str())).await
     };
-
-    match abort_result {
-        Ok(_reason) => {
-            if let Some(component) = get_element("console-component")
-                && component.set_attribute("task_key", "").is_err()
-            {
-                gloo::console::error!("Failed to clear task_key attribute on console component.");
-            }
-        }
-        Err(err) => {
-            try_inner_text("#save-status", err.as_str());
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -1295,10 +1284,6 @@ fn normalize_power_cursor_col(action: &str, cursor_col: Option<usize>) -> Option
     cursor_col
 }
 
-fn is_scrolled_to_bottom(element: &web_sys::Element) -> bool {
-    element.scroll_height() - element.scroll_top() - element.client_height() <= 1
-}
-
 fn process_build_output(component_id: &str, chunk: String) {
     let output_id = format!("{}-output", component_id);
 
@@ -1326,7 +1311,6 @@ fn process_build_output(component_id: &str, chunk: String) {
     }
 
     if let Some(stdout) = resp.stdout {
-        let should_scroll_to_bottom = is_scrolled_to_bottom(&element);
         log!("action", &resp.action, "chunk", chunk);
 
         // an extra space is needed on powershell, add it
@@ -1358,9 +1342,7 @@ fn process_build_output(component_id: &str, chunk: String) {
             }
 
             element.set_inner_html(&rendered);
-            if should_scroll_to_bottom {
-                element.set_scroll_top(element.scroll_height());
-            }
+            element.set_scroll_top(element.scroll_height());
             return;
         }
 
@@ -1386,9 +1368,7 @@ fn process_build_output(component_id: &str, chunk: String) {
             };
 
             element.set_inner_html(&rendered);
-            if should_scroll_to_bottom {
-                element.set_scroll_top(element.scroll_height());
-            }
+            element.set_scroll_top(element.scroll_height());
             return;
         }
 
@@ -1405,9 +1385,7 @@ fn process_build_output(component_id: &str, chunk: String) {
         };
 
         element.set_inner_html(&rendered);
-        if should_scroll_to_bottom {
-            element.set_scroll_top(element.scroll_height());
-        }
+        element.set_scroll_top(element.scroll_height());
     }
 }
 
