@@ -1295,6 +1295,10 @@ fn normalize_power_cursor_col(action: &str, cursor_col: Option<usize>) -> Option
     cursor_col
 }
 
+fn is_scrolled_to_bottom(element: &web_sys::Element) -> bool {
+    element.scroll_height() - element.scroll_top() - element.client_height() <= 1
+}
+
 fn process_build_output(component_id: &str, chunk: String) {
     let output_id = format!("{}-output", component_id);
 
@@ -1322,6 +1326,7 @@ fn process_build_output(component_id: &str, chunk: String) {
     }
 
     if let Some(stdout) = resp.stdout {
+        let should_scroll_to_bottom = is_scrolled_to_bottom(&element);
         log!("action", &resp.action, "chunk", chunk);
 
         // an extra space is needed on powershell, add it
@@ -1353,7 +1358,9 @@ fn process_build_output(component_id: &str, chunk: String) {
             }
 
             element.set_inner_html(&rendered);
-            element.set_scroll_top(element.scroll_height());
+            if should_scroll_to_bottom {
+                element.set_scroll_top(element.scroll_height());
+            }
             return;
         }
 
@@ -1379,7 +1386,9 @@ fn process_build_output(component_id: &str, chunk: String) {
             };
 
             element.set_inner_html(&rendered);
-            element.set_scroll_top(element.scroll_height());
+            if should_scroll_to_bottom {
+                element.set_scroll_top(element.scroll_height());
+            }
             return;
         }
 
@@ -1396,7 +1405,9 @@ fn process_build_output(component_id: &str, chunk: String) {
         };
 
         element.set_inner_html(&rendered);
-        element.set_scroll_top(element.scroll_height());
+        if should_scroll_to_bottom {
+            element.set_scroll_top(element.scroll_height());
+        }
     }
 }
 
