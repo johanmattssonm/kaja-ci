@@ -514,6 +514,8 @@ pub async fn info_ws(req: HttpRequest, body: web::Payload) -> Result<HttpRespons
                 status = status_rx.recv() => {
                     match status {
                         Ok(payload) => {
+                            println!("Received info massage in backend {payload}");
+
                             let should_send = if requested_project.is_empty() {
                                 true
                             } else {

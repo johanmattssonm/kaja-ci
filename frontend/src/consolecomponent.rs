@@ -940,7 +940,7 @@ async fn connect_console_view(
         }
     });
 
-    setup_stdin_handler(&id, input_tx.clone());
+    setup_stdin_handler(&id, task_key.clone(), input_tx.clone());
 
     let attach_action = Action {
         action: "attach".to_string(),
@@ -1080,6 +1080,7 @@ fn normalize_pasted_terminal_input(input: &str) -> String {
 fn send_stdin_with_action(
     action_name: &str,
     stdin: String,
+    task_key: &str,
     input_tx: &mpsc::UnboundedSender<String>,
 ) {
     let action = Action {
@@ -1088,7 +1089,7 @@ fn send_stdin_with_action(
         log_all: false,
         folder: None,
         stdin: Some(stdin),
-        task_key: None,
+        task_key: Some(task_key.to_string()),
         project: None,
     };
 
@@ -1104,8 +1105,8 @@ fn send_stdin_with_action(
     }
 }
 
-fn send_stdin(stdin: String, input_tx: &mpsc::UnboundedSender<String>) {
-    send_stdin_with_action("STDIN", stdin, input_tx);
+fn send_stdin(stdin: String, task_key: &str, input_tx: &mpsc::UnboundedSender<String>) {
+    send_stdin_with_action("STDIN", stdin, task_key, input_tx);
 }
 
 fn handle_copy_shortcut(event: &web_sys::KeyboardEvent) -> bool {
@@ -1125,6 +1126,7 @@ fn handle_copy_shortcut(event: &web_sys::KeyboardEvent) -> bool {
 
 fn handle_terminal_copy_paste_shortcuts(
     event: &web_sys::KeyboardEvent,
+    task_key: &str,
     input_tx: &mpsc::UnboundedSender<String>,
 ) -> bool {
     if handle_copy_shortcut(event) {
@@ -1142,6 +1144,7 @@ fn handle_terminal_copy_paste_shortcuts(
         event.prevent_default();
 
         let output_tx = input_tx.clone();
+        let task_key = task_key.to_string();
         spawn_local(async move {
             let Ok(value) = js_sys::eval(
                 "navigator.clipboard && navigator.clipboard.readText ? navigator.clipboard.readText() : null",
@@ -1171,7 +1174,7 @@ fn handle_terminal_copy_paste_shortcuts(
                 return;
             }
 
-            send_stdin(stdin, &output_tx);
+            send_stdin(stdin, task_key.as_str(), &output_tx);
         });
 
         return true;
@@ -1221,7 +1224,7 @@ fn setup_log_output_shortcuts(id: &str) {
     click_focus.forget();
 }
 
-fn setup_stdin_handler(id: &str, input_tx: mpsc::UnboundedSender<String>) {
+fn setup_stdin_handler(id: &str, task_key: String, input_tx: mpsc::UnboundedSender<String>) {
     let output_id = format!("{}-output", id);
 
     let output = match get_element_by_id(&output_id) {
@@ -1234,7 +1237,7 @@ fn setup_stdin_handler(id: &str, input_tx: mpsc::UnboundedSender<String>) {
 
     let output_tx = input_tx.clone();
     let output_keydown = Closure::<dyn FnMut(_)>::new(move |event: web_sys::KeyboardEvent| {
-        if handle_terminal_copy_paste_shortcuts(&event, &output_tx) {
+        if handle_terminal_copy_paste_shortcuts(&event, task_key.as_str(), &output_tx) {
             return;
         }
 
@@ -1245,9 +1248,9 @@ fn setup_stdin_handler(id: &str, input_tx: mpsc::UnboundedSender<String>) {
         event.prevent_default();
 
         if stdin == "\t" {
-            send_stdin_with_action("POWER_AUTO_COMPLETE", stdin, &output_tx);
+            send_stdin_with_action("POWER_AUTO_COMPLETE", stdin, task_key.as_str(), &output_tx);
         } else {
-            send_stdin(stdin, &output_tx);
+            send_stdin(stdin, task_key.as_str(), &output_tx);
         }
     });
 

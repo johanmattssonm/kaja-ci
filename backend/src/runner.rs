@@ -982,6 +982,7 @@ pub async fn control_ws(
         let mut session = session;
 
         while let Some(Ok(msg)) = msg_stream.recv().await {
+            println!("Received control massage in backend {:?}", msg);
             handle_message(msg, &mut session, stdin_state.clone()).await;
         }
     });
@@ -1720,7 +1721,6 @@ async fn handle_message(
         Message::Text(text) => {
             let text = text.to_string();
             println!("WS {text}");
-
             process_ws_message(text, session, stdin_state).await
         }
         Message::Close(_) => {}
@@ -1762,10 +1762,15 @@ async fn process_std_in(action: Action, stdin_state: Arc<Mutex<BuildInputState>>
         return;
     };
 
-    let (task_key, direct_stdin_tx) = {
+    let (state_task_key, direct_stdin_tx) = {
         let state = stdin_state.lock().await;
         (state.task_key.clone(), state.direct_stdin_tx.clone())
     };
+
+    let task_key = action
+        .task_key
+        .filter(|value| !value.is_empty())
+        .or(state_task_key);
 
     if use_powershell_mode() {
         if let Some(task_key) = task_key.as_deref() {
