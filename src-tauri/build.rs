@@ -90,5 +90,9 @@ fn main() {
 
     // Backend is built by Cargo automatically through the path dependency:
     // kaja-ci-backend = { path = "../backend" }
-    tauri_build::build()
+    tauri_build::try_build(
+        tauri_build::Attributes::new()
+            .app_manifest(tauri_build::AppManifest::new().commands(&["pick_project_folder"])),
+    )
+    .expect("failed to run tauri-build")
 }
