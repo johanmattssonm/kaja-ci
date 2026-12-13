@@ -2249,12 +2249,8 @@ fn run_detached_action_pty_reader_loop<R: Read>(
 
                     if !chunk.is_empty() {
                         debug_log_shell_output(chunk.as_str());
-                        mirror_powershell_stdout_to_terminal(
-                            task_key.as_str(),
-                            &stdout_tx,
-                            chunk.as_str(),
-                        );
                         state.feed(chunk.as_str());
+
                         broadcast_terminal_update(
                             task_key.as_str(),
                             &stdout_tx,
@@ -2275,9 +2271,8 @@ fn run_detached_action_pty_reader_loop<R: Read>(
                     continue;
                 }
 
-                debug_log_shell_output(chunk.as_str());
-                mirror_powershell_stdout_to_terminal(task_key.as_str(), &stdout_tx, chunk.as_str());
                 state.feed(chunk.as_str());
+
                 broadcast_terminal_update(
                     task_key.as_str(),
                     &stdout_tx,
@@ -2904,13 +2899,14 @@ fn run_build_pty_reader_loop<R: Read>(
                     }
 
                     if !chunk.is_empty() {
-                        debug_log_shell_output(chunk.as_str());
                         mirror_powershell_stdout_to_terminal(
                             task_key.as_str(),
                             &stdout_tx,
                             chunk.as_str(),
                         );
+
                         state.feed(&chunk);
+
                         if !queue_terminal_update(&tx, &state, chunk, force_screen) {
                             break;
                         }
@@ -2927,7 +2923,6 @@ fn run_build_pty_reader_loop<R: Read>(
                     continue;
                 }
 
-                debug_log_shell_output(chunk.as_str());
                 mirror_powershell_stdout_to_terminal(task_key.as_str(), &stdout_tx, chunk.as_str());
                 state.feed(&chunk);
                 mark_activity(&last_activity);
