@@ -1236,6 +1236,7 @@ async fn attach_to_running_task(
         if let Some(status) = final_status {
             send_status(session, status).await;
         }
+
         return true;
     }
 
@@ -1245,7 +1246,6 @@ async fn attach_to_running_task(
 
     send_status(session, "RUNNING").await;
     flush_pending_stdin(task_key, stdin_state).await;
-
     spawn_log_forwarder(session, LogSource::Broadcast(stdout_rx));
 
     true
@@ -2383,7 +2383,7 @@ pub fn handle_detached_action_exit(
         }
     } else {
         let out = "Task failed while waiting for exit.".to_string();
-        broadcast_task_stdout(task_key.as_str(), &stdout_tx, out);
+        broadcast_task_stdout(&task_key, &stdout_tx, out);
         broadcast_task_status(&stdout_tx, "FAILED");
         false
     };
@@ -2820,7 +2820,10 @@ fn broadcast_task_stdout(task_key: &str, stdout_tx: &broadcast::Sender<String>, 
 }
 
 fn broadcast_task_status(stdout_tx: &broadcast::Sender<String>, status: &str) {
+    println!("broadcast_task_status {status}");
+
     if let Some(payload) = status_response_json(status) {
+        let _ = all_stream().send(payload.clone());
         let _ = stdout_tx.send(payload);
     }
 }
