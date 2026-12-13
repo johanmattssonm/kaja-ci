@@ -347,11 +347,18 @@ impl ProjectStatusComponent {
 
         let content = html! {{
             <div class="project-status-card">
+                <button class="project-settings-button" title="Settings" aria-label="Settings" onclick="goTo('/settings?project=$(encoded_project)')">&#xe000;</button>
+
                 <p class="project-status-title">$project</p>
                 <p class="project-status-branch">Branch: <code>$branch</code></p>
                 <build-status project="$project"></build-status>
                 <div class="project-actions">
-                    <button class="project-action-button" data-project="$project" onclick="runAll(this.dataset.project)">Run</button>
+                    <button
+                        class="project-action-button"
+                        data-project="$project"
+                        onclick="runAll(this.dataset.project)">
+                        Run
+                    </button>
 
                     <rust>
                         for task in ordered_tasks.iter() {
@@ -385,7 +392,7 @@ impl ProjectStatusComponent {
                     </rust>
 
                     <button class="project-action-button" onclick="goTo('/running?project=$(encoded_project)')">Show Running Task</button>
-                    <button class="project-action-button" onclick="goTo('/settings?project=$(encoded_project)')">Settings</button>
+
                     <button class="project-action-button" onclick="goTo('/history?project=$(encoded_project)')">History</button>
                 </div>
             </div>

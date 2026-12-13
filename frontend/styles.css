@@ -53,11 +53,36 @@ form {
 }
 
 .project-status-card {
+    position: relative;
     background: linear-gradient(180deg, #2b2b2b 0%, #212121 100%);
     border: 1px solid #3b3b3b;
     border-radius: 12px;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
     padding: 14px;
+}
+
+.project-settings-button {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Kaja CI", "Kaja CI Mac";
+    font-size: 16px;
+    line-height: 1;
+    border-radius: 6px;
+    border: none;
+    background: transparent;
+    color: #eaf3ff;
+    cursor: pointer;
+}
+
+.project-settings-button:hover {
+    background: transparent;
 }
 
 .project-status-title {
