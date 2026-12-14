@@ -20,9 +20,14 @@ pub async fn terminal(params: web::Query<ProjectGetParams>) -> impl Responder {
             <body>
                 <nav class="top-bar" aria-label="Primary">
                     <a class="top-bar-link" href="/">Home</a>
-                    <a class="top-bar-link" href="#" data-project="$(params.project)" onclick="startTask(this.dataset.project, 'terminal')">Rerun</a>
                 </nav>
-                <console-component project="$(params.project)" action="terminal"></console-component>
+
+                <console-component
+                    project="$(params.project)"
+                    action="terminal"
+                    custom_label="terminal"
+                    auto_connect="true"
+                ></console-component>
             </body>
         </html>
     }};

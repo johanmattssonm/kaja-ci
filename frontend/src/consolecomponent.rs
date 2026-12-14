@@ -20,6 +20,9 @@ struct Console {
     project: String,
 
     #[attribute]
+    custom_label: String,
+
+    #[attribute]
     file: String,
 
     #[attribute]
@@ -56,7 +59,7 @@ struct Console {
     clone_target: String,
 
     #[attribute]
-    auto_start: bool,
+    auto_connect: bool,
 
     // internal render state for terminal, not an attribute
     ansi_render_state: Option<color::AnsiRenderState>,
@@ -98,7 +101,7 @@ impl Component for ConsoleComponent {
             return;
         }
 
-        if action == "Log" {
+        if self.get_attribute_string("auto_start").unwrap_or_default() == "true" {
             spawn_local(connect_to_task(id, project));
         }
     }
@@ -216,6 +219,7 @@ impl ConsoleComponent {
             .get_attribute::<String>("project")
             .unwrap_or_default()
             .replace('\\', "/");
+
         let action: String = self.get_attribute("action").unwrap_or_default();
         let task_key: String = self.get_attribute("task_key").unwrap_or_default();
         let has_connected: bool = self.get_attribute("has_connected").unwrap_or(false);
@@ -225,6 +229,7 @@ impl ConsoleComponent {
             .get_attribute("latest_built_commit")
             .unwrap_or_default();
 
+        let custom_label: String = self.get_attribute("custom_label").unwrap_or_default();
         let show_connect_button = action == "terminal" && task_key.is_empty() && !has_connected;
         let preserve_previous_output = action == "terminal" && has_connected;
 
@@ -262,9 +267,19 @@ impl ConsoleComponent {
             </rust>
             <p>Task: $(action)</p>
 
-            <button>Rerun Task</button>
-            <button>Show Log</button>
-            <button>Abort Task</button>
+            <button
+                href="#"
+                data-project="$(project)"
+                data-action="$(custom_label)"
+                onclick="startTask(this.dataset.project, this.dataset.action)">
+                    Run
+            </button>
+
+            <button
+                data-project="$(project)"
+                onclick="abort(this.dataset.project)">
+                    Abort
+            </button>
 
             <pre id="$(id)-output" class="$(output_class)" tabindex="0"></pre>
 

@@ -30,20 +30,6 @@ pub async fn running(params: web::Query<ProjectGetParams>) -> impl Responder {
             <body>
                 <nav class="top-bar" aria-label="Primary">
                     <a class="top-bar-link" href="/">Home</a>
-
-                    <a class="top-bar-link"
-                        href="#"
-                        data-project="$(params.project)"
-                        onclick="connectToTask('running-log-console', this.dataset.project)">
-                        Connect
-                    </a>
-
-                    <a class="top-bar-link"
-                        href="#"
-                        data-project="$(params.project)"
-                        onclick="abort(this.dataset.project)">
-                        Abort
-                    </a>
                 </nav>
 
                 <console-component
@@ -53,6 +39,7 @@ pub async fn running(params: web::Query<ProjectGetParams>) -> impl Responder {
                     branch="$branch"
                     latest_commit="$latest_commit"
                     latest_built_commit="$latest_built_commit"
+                    auto_connect="true"
                 ></console-component>
 
             </body>

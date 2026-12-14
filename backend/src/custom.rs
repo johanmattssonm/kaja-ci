@@ -61,12 +61,12 @@ pub async fn custom(params: web::Query<ProjectGetParams>) -> impl Responder {
             <body>
                 <nav class="top-bar" aria-label="Primary">
                     <a class="top-bar-link" href="/">Home</a>
-                    <a class="top-bar-link" href="#" data-project="$(params.project)" data-action="$(custom_label)" onclick="startTask(this.dataset.project, this.dataset.action)">Rerun</a>
-                    <a class="top-bar-link" href="#" data-project="$(params.project)" onclick="abort(this.dataset.project)">Abort</a>
                 </nav>
+
                 <console-component
                     project="$(params.project)"
                     action="$(custom_label)"
+                    custom_label="$(custom_label)"
                     branch="$branch"
                     latest_commit="$latest_commit"
                     latest_built_commit="$latest_built_commit"
