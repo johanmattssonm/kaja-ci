@@ -10,6 +10,8 @@ use actix_web::http::header::ContentType;
 use actix_web::{HttpResponse, Responder, web};
 use kaja_html_macro::html;
 
+pub const ABOUT: &str = "Build settings for kaja-ci: https://kajacode.com/kaja-ci.html";
+
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
 
@@ -89,6 +91,7 @@ pub async fn save_settings(
     let task_rows = task_rows_from_build_commands(&build_commands);
     let scheduled_runs = build_commands.scheduled_runs.clone().unwrap_or_default();
     let settings_json = serde_json::json!({
+        "about": ABOUT.to_string(),
         "tasks": task_rows,
         "run-default": run_all,
         "scheduled-run": scheduled_runs,
