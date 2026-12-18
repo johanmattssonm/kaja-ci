@@ -1430,7 +1430,7 @@ dependencies = [
 
 [[package]]
 name = "frontend"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "console_error_panic_hook",
  "futures-channel",
@@ -2710,7 +2710,7 @@ dependencies = [
 
 [[package]]
 name = "kaja-ci-backend"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "actix-files",
  "actix-web",

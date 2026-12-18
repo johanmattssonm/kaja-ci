@@ -272,7 +272,7 @@ impl SettingsComponent {
             </div>
 
             <p>
-                <label for="path-to-shell">Full Path to Shell Interpreter</label>
+                <label for="path-to-shell">Shell Interpreter (Full Path)</label>
                 <div class="custom-command-inputs">
                     <input id="path-to-shell" name="path-to-shell" type="text" value="$(path_to_shell)" />
                 </div>
