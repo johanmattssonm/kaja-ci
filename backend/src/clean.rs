@@ -24,7 +24,8 @@ pub async fn clean(params: web::Query<ProjectGetParams>) -> impl Responder {
 
                 <console-component
                     project="$(params.project)"
-                    custom_label="clean">
+                    custom_label="clean"
+                    action="clean">
                 </console-component>
             </body>
         </html>

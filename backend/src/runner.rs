@@ -35,31 +35,6 @@ pub fn publish_all_stdout(text: &str) {
     }
 }
 
-// Log lines from this module and powershellrunner.rs are printed and streamed to `all-` attaches.
-macro_rules! log_out {
-    ($($arg:tt)*) => {{
-        let line = format!($($arg)*);
-        std::println!("{line}");
-        crate::runner::publish_all_stdout(format!("{line}\r\n").as_str());
-    }};
-}
-
-macro_rules! log_err {
-    ($($arg:tt)*) => {{
-        let line = format!($($arg)*);
-        std::eprintln!("{line}");
-        crate::runner::publish_all_stdout(format!("{line}\r\n").as_str());
-    }};
-}
-
-macro_rules! println {
-    ($($arg:tt)*) => { log_out!($($arg)*) };
-}
-
-macro_rules! eprintln {
-    ($($arg:tt)*) => { log_err!($($arg)*) };
-}
-
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
 
@@ -1373,10 +1348,6 @@ async fn send_previous_history(action: &Action, session: &mut Session) {
     let history = load_all_history_file(history_path.as_path());
 
     if history.is_empty() {
-        println!(
-            "No history in log all file: {}",
-            history_path.to_string_lossy().replace('\\', "/")
-        );
         return;
     }
 
@@ -1404,13 +1375,6 @@ async fn send_previous_history(action: &Action, session: &mut Session) {
 
 async fn is_conflict(action: &Action) -> bool {
     let app = APP_DATA.read().await;
-
-    println!(
-        "all for project {:?}     {:?}",
-        action.project.as_deref(),
-        Some(app.running_project.as_str())
-    );
-
     let task_key = action.task_key.as_deref().unwrap_or_default();
     let is_terminal = task_key.starts_with("terminal-");
     let same_project = action.project.as_deref() == Some(app.running_project.as_str());
@@ -1488,12 +1452,7 @@ async fn process_attach_action(
             }
         }
 
-        send_test_message(
-            "There is already another task running.",
-            session,
-            task_key.as_str(),
-        )
-        .await;
+        send_debug_message("There is already another task running.", session, &action).await;
         return;
     }
 
@@ -1508,7 +1467,7 @@ async fn process_attach_action(
     if !task_key.starts_with("terminal-") {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
-        send_test_message("Start: ", session, task_key.as_str()).await;
+        send_debug_message("Start:\n", session, &action).await;
         send_previous_history(&action, session).await;
     }
 
@@ -1562,12 +1521,12 @@ fn task_final_status(app: &AppData, task_key: &str) -> Option<&'static str> {
         })
 }
 
-async fn send_test_message(mess: &str, session: &mut Session, task_key: &str) {
-    let message = format!("{mess} {task_key}");
+async fn send_debug_message(mess: &str, session: &mut Session, action: &Action) {
+    let message = format!("{mess} {:?} {:?}\n", action.action, action.project);
 
     let action = ActionResponse {
         stdout: Some(message),
-        action: "TEST".to_string(),
+        action: "DEBUG".to_string(),
         status: None,
         cursor_row: None,
         cursor_col: None,
