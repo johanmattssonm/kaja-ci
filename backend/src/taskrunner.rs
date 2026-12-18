@@ -832,27 +832,8 @@ async fn run_task_from_run_all(project: &str, task_key: &str) -> bool {
     }
 }
 
-fn send_task_status_for_run_error(err: &RunTaskError, task_key: &str, project: &str) {
-    match err {
-        RunTaskError::AlreadyRunning(blocking_task_key) => {
-            let running_action = blocking_task_key
-                .split_once('-')
-                .map(|(action, _)| action)
-                .unwrap_or(blocking_task_key.as_str());
-
-            send_task_status_with_running_and_message(
-                blocking_task_key.as_str(),
-                false,
-                Some(running_action),
-                Some(project),
-                false,
-                Some("Blocked by running task."),
-            );
-        }
-        _ => {
-            send_task_status(task_key, false, Some(task_key), Some(project));
-        }
-    }
+fn send_task_status_for_run_error(_err: &RunTaskError, task_key: &str, project: &str) {
+    send_task_status(task_key, false, Some(task_key), Some(project));
 }
 
 async fn handle_started_task(

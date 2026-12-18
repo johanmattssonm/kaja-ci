@@ -259,7 +259,7 @@ pub(crate) fn clone_page(params: &CloneParams, compact: bool) -> HttpResponse {
     let mut error_message = String::new();
     let mut clone_command = String::new();
     let mut clone_target = String::new();
-    let mut auto_start = false;
+
     let repo_input = params.repo.as_ref().or(params.clone_command.as_ref());
 
     if matches!(
@@ -280,7 +280,7 @@ pub(crate) fn clone_page(params: &CloneParams, compact: bool) -> HttpResponse {
             match clone_command_from_input(repo_input) {
                 Ok(command) => {
                     clone_command = command;
-                    auto_start = true;
+
                     success_message = "Ready to run clone command".to_string();
 
                     if !project.is_empty() {

@@ -90,10 +90,6 @@ async fn abort_with_params(params: AbortParams) -> HttpResponse {
             AbortReason::AlreadyExited,
             format!("Task {task_key} already exited."),
         ),
-        AbortTaskReason::Internal => (
-            AbortReason::InternalError,
-            format!("Abort failed for task {task_key}."),
-        ),
     };
 
     HttpResponse::Ok().json(serde_json::json!({

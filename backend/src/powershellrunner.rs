@@ -9,11 +9,13 @@ use portable_pty::{Child, CommandBuilder, PtySize, SlavePty, native_pty_system};
 use std::{
     env, fs,
     io::{Read, Write},
-    path::PathBuf,
     sync::{Arc, RwLock as StdRwLock, atomic::AtomicU64, mpsc},
     thread,
     time::Duration,
 };
+
+#[cfg(windows)]
+use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc as tokio_mpsc};
 
 const POWER_OUTPUT_BROADCAST_CAPACITY: usize = 4096;
@@ -24,7 +26,6 @@ pub enum AbortTaskReason {
     TaskNotFound,
     NotRunning,
     AlreadyExited,
-    Internal,
 }
 
 pub fn power_in(task_key: &str, input: Vec<u8>) -> anyhow::Result<()> {
@@ -253,7 +254,6 @@ pub async fn main_powershell_detached(
 
     spawn_output_drainer(task_key.clone(), output_rx, power_output_stream);
 
-    let detached_task_key = task_key.clone();
     let detached_task_key_for_ok = task_key.clone();
     let detached_task_key_for_fail = task_key.clone();
     let detached_action_name = action_name.to_string();
@@ -313,6 +313,7 @@ fn expand_env(s: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 fn resolve_windows_powershell_exe() -> String {
     // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
     // for downstream renderers than legacy Windows PowerShell 5.1.
@@ -370,7 +371,6 @@ fn run_in_powershell_io(
     _slave: Box<dyn SlavePty + Send>,
 ) -> anyhow::Result<bool> {
     let (auto_input_tx, auto_input_rx) = mpsc::channel::<Vec<u8>>();
-    let output_tx_for_exit = output_tx.clone();
 
     let startup_banner = b"The shell is starting.\r\n".to_vec();
     let _ = output_tx.send(startup_banner);
@@ -512,52 +512,6 @@ pub fn run_in_powershell(
     )?;
 
     Ok(ok)
-}
-
-pub fn resolve_full_path_to_shell() -> String {
-    //return "/snap/bin/powershell".to_string();
-    return resolve_powershell_windows();
-}
-
-fn resolve_powershell_windows() -> String {
-    // Prefer PowerShell 7 (pwsh) because it emits ANSI/VT output more reliably
-    // for downstream renderers than legacy Windows PowerShell 5.1.
-    let mut candidates = Vec::<PathBuf>::new();
-
-    for key in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
-        if let Ok(base) = env::var(key) {
-            let trimmed = base.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-
-            let root = PathBuf::from(trimmed).join("PowerShell");
-            candidates.push(root.join("7").join("pwsh.exe"));
-            candidates.push(root.join("7-preview").join("pwsh.exe"));
-        }
-    }
-
-    for candidate in candidates {
-        if candidate.is_file() {
-            return candidate.to_string_lossy().to_string();
-        }
-    }
-
-    if let Ok(system_root) = env::var("SystemRoot") {
-        let trimmed = system_root.trim();
-        if !trimmed.is_empty() {
-            let candidate = PathBuf::from(trimmed)
-                .join("System32")
-                .join("WindowsPowerShell")
-                .join("v1.0")
-                .join("powershell.exe");
-            if candidate.is_file() {
-                return candidate.to_string_lossy().to_string();
-            }
-        }
-    }
-
-    r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string()
 }
 
 fn power_env_override() -> Option<String> {
@@ -836,6 +790,7 @@ fn strip_cpr_queries(input: &[u8]) -> (Vec<u8>, usize, Vec<u8>) {
     (out, cpr_count, Vec::new())
 }
 
+#[cfg(test)]
 fn sanitize_cpr_sequences(input: &[u8], max_rows: u16, max_cols: u16) -> Vec<u8> {
     let mut out = Vec::with_capacity(input.len());
     let mut i = 0;

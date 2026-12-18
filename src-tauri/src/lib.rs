@@ -1,11 +1,8 @@
 use std::net::TcpStream;
 use std::time::Duration;
 
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Manager};
 use tauri_plugin_dialog::DialogExt;
-
-#[derive(Clone)]
-struct SessionKeyState(String);
 
 #[tauri::command]
 async fn pick_project_folder(app: AppHandle) -> Option<String> {
@@ -60,7 +57,6 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .manage(SessionKeyState(session_key.clone()))
         .setup(move |app| {
             let app_handle = app.handle().clone();
             ctrlc::set_handler(move || {

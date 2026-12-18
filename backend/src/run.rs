@@ -51,17 +51,10 @@ async fn run_with_params(params: RunGetParams) -> impl Responder {
         }
         Err(err) => {
             let message = err.to_string();
-            let running_task = match &err {
-                RunTaskError::AlreadyRunning(task_key) => Some(task_key.clone()),
-                _ => None,
-            };
-
             eprintln!("failed running because {message}");
 
             let mut status = match err {
-                RunTaskError::AlreadyRunning(_) | RunTaskError::ConflictingTask(_) => {
-                    HttpResponse::Conflict()
-                }
+                RunTaskError::ConflictingTask(_) => HttpResponse::Conflict(),
                 RunTaskError::Internal(_) => HttpResponse::InternalServerError(),
                 RunTaskError::InvalidProjectFolder | RunTaskError::NoCommandConfigured(_) => {
                     HttpResponse::BadRequest()
@@ -72,7 +65,6 @@ async fn run_with_params(params: RunGetParams) -> impl Responder {
                 serde_json::json!({
                     "ok": false,
                     "message": message,
-                    "task": running_task,
                 })
                 .to_string(),
             )

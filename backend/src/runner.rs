@@ -52,9 +52,6 @@ macro_rules! log_err {
     }};
 }
 
-pub(crate) use log_err;
-pub(crate) use log_out;
-
 macro_rules! println {
     ($($arg:tt)*) => { log_out!($($arg)*) };
 }
@@ -66,7 +63,7 @@ macro_rules! eprintln {
 #[path = "../../frontend/src/rest.rs"]
 mod rest;
 
-use crate::app::{APP_DATA, AppData, Task, all_history_file_path, load_all_history_file};
+use crate::app::{APP_DATA, AppData, all_history_file_path, load_all_history_file};
 use crate::clone::{
     clone_target_dir_from_command, ensure_project_ci_defaults, ensure_project_in_settings,
 };
@@ -87,7 +84,6 @@ pub struct RunGetParams {
 
 #[derive(Debug)]
 pub enum RunTaskError {
-    AlreadyRunning(String),
     InvalidProjectFolder,
     NoCommandConfigured(String),
     Internal(String),
@@ -97,9 +93,6 @@ pub enum RunTaskError {
 impl Display for RunTaskError {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::AlreadyRunning(_) => {
-                write!(f, "There is already a task running.")
-            }
             Self::InvalidProjectFolder => write!(f, "Can't find writable project folder."),
             Self::NoCommandConfigured(action_name) => {
                 write!(f, "No command configured for action '{}'.", action_name)
@@ -991,7 +984,7 @@ pub async fn control_ws(
 }
 
 fn normalize_project_folder(path: &str) -> PathBuf {
-    let mut normalized = path.trim().to_string();
+    let normalized = path.trim().to_string();
 
     // Accept Windows paths where URL/JSON encoding accidentally used '/'.
     // Example: C:/Users/johan/.kaja-ci/projects/kaja-web
@@ -1948,25 +1941,13 @@ fn apply_terminal_env(cmd: &mut CommandBuilder, rows: u16, cols: u16) {
     cmd.env("COLUMNS", cols.to_string());
 }
 
-fn should_force_ls_color(program: &str, args: &[String]) -> bool {
-    let binary = program.rsplit('/').next().unwrap_or(program);
-
-    if binary != "ls" {
-        return false;
-    }
-
-    !args
-        .iter()
-        .any(|arg| arg == "--color" || arg.starts_with("--color=") || arg == "-G")
-}
-
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn is_git_program(program: &str) -> bool {
     let binary = program.rsplit('/').next().unwrap_or(program);
     binary == "git" || binary == "git.exe"
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(test, target_os = "macos"))]
 fn has_git_http_version_override(args: &[String]) -> bool {
     let mut idx = 0usize;
 
@@ -1996,6 +1977,7 @@ fn has_git_http_version_override(args: &[String]) -> bool {
     false
 }
 
+#[cfg(all(test, target_os = "macos"))]
 fn apply_git_http_workaround(program: &str, args: &[String]) -> Vec<String> {
     #[cfg(target_os = "macos")]
     {
@@ -2117,7 +2099,7 @@ fn debug_log_windows_stdin_bytes(input: &str) {
 fn parse_command(
     command: Option<String>,
     folder: &str,
-    interactive_terminal: bool,
+    _interactive_terminal: bool,
 ) -> Result<CommandBuilder, String> {
     let command = command.ok_or_else(|| "No command".to_string())?;
 
@@ -2356,7 +2338,7 @@ pub fn handle_detached_action_exit(
                                 Ok(settings) => {
                                     println!("{:?}", settings);
                                 }
-                                Err(err) => {
+                                Err(_) => {
                                     eprintln!("No settings.")
                                 }
                             }
@@ -2672,7 +2654,7 @@ async fn start_detached_action_nix(
         }
     };
 
-    let mut writer = match pty_pair.master.take_writer() {
+    let writer = match pty_pair.master.take_writer() {
         Ok(writer) => writer,
         Err(err) => {
             let _ = child.kill();
@@ -2689,7 +2671,7 @@ async fn start_detached_action_nix(
         }
     };
 
-    let (input_tx, mut input_rx) = mpsc::channel::<String>(100);
+    let (input_tx, input_rx) = mpsc::channel::<String>(100);
     let (stdout_tx, _) = broadcast::channel::<String>(200);
     let child = Arc::new(StdRwLock::new(child));
     let last_activity = Arc::new(AtomicU64::new(now_unix_seconds()));
@@ -3114,10 +3096,10 @@ async fn start_build(
         return;
     }
 
-    let (input_tx, mut input_rx) = mpsc::channel::<String>(100);
+    let (input_tx, input_rx) = mpsc::channel::<String>(100);
     let (stdout_tx, _) = broadcast::channel::<String>(200);
 
-    let (child, reader, mut writer) = {
+    let (child, reader, writer) = {
         let pty_system = native_pty_system();
 
         let pty_pair = match pty_system.openpty(PtySize {
@@ -3274,7 +3256,7 @@ async fn start_build(
         }
     }
 
-    let mut old_task;
+    let old_task;
     let status = wait_for_exit(child);
 
     unregister_process(&action).await;
