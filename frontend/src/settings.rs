@@ -27,6 +27,8 @@ struct Settings {
     #[attribute]
     pub terminal: String,
     #[attribute]
+    pub path_to_shell: String,
+    #[attribute]
     pub custom: Vec<CustomCommand>,
     #[attribute]
     pub scheduled: Vec<ScheduledRun>,
@@ -71,6 +73,7 @@ impl SettingsComponent {
         let release: String = self.get_attribute("release").unwrap_or_default();
         let clean: String = self.get_attribute("clean").unwrap_or_default();
         let terminal: String = self.get_attribute("terminal").unwrap_or_default();
+        let path_to_shell: String = self.get_attribute("path_to_shell").unwrap_or_default();
         let custom: Vec<CustomCommand> = self.get_attribute("custom").unwrap_or_default();
         let scheduled: Vec<ScheduledRun> = self.get_attribute("scheduled").unwrap_or_default();
         let tasks: Vec<String> = self.get_attribute("tasks").unwrap_or_default();
@@ -268,6 +271,14 @@ impl SettingsComponent {
                 </rust>
             </div>
 
+            <p>
+                <label for="path-to-shell">Full Path to Shell</label>
+                <div class="custom-command-inputs">
+                    <input id="path-to-shell" name="path-to-shell" type="text" value="$(path_to_shell)" />
+                </div>
+                <br>
+            </p>
+
             <button id="save-button-$id" class="settings-save-button" onclick="saveSettings('$id')">Save</button>
             <button id="delete-button-$id" class="settings-delete-button" onclick="deleteProject('$id')">Delete Project</button>
             <dialog id="delete-dialog-$id" class="delete-project-dialog">
@@ -279,6 +290,8 @@ impl SettingsComponent {
                 </div>
             </dialog>
         }};
+
+        log!("path_to_shell", path_to_shell);
 
         element.set_inner_html(content.as_str());
 
@@ -507,6 +520,7 @@ async fn save_settings(id: String) {
     let release: String = try_get_value("#release");
     let clean: String = try_get_value("#clean");
     let terminal: String = try_get_value("#terminal");
+    let path_to_shell: String = try_get_value("#path-to-shell");
     let mut ordered_tasks = Vec::<(String, i32, usize)>::new();
     let mut task_sequence = 0_usize;
     let mut order = HashMap::<String, i32>::new();
@@ -655,6 +669,7 @@ async fn save_settings(id: String) {
         clean: Some(clean.clone()),
         terminal: Some(terminal.clone()),
         base_shell: Some(terminal.clone()),
+        path_to_shell: Some(path_to_shell.clone()),
         custom_comands: Some(custom_commands.clone()),
         scheduled_runs: Some(scheduled_runs.clone()),
         tasks: Some(tasks.clone()),
@@ -694,6 +709,7 @@ async fn save_settings(id: String) {
             let _ = element.set_attribute("release", release.as_str());
             let _ = element.set_attribute("clean", clean.as_str());
             let _ = element.set_attribute("terminal", terminal.as_str());
+            let _ = element.set_attribute("path_to_shell", path_to_shell.as_str());
             let _ = element.set_attribute("custom", custom_json.as_str());
             let _ = element.set_attribute("scheduled", scheduled_json.as_str());
             let _ = element.set_attribute("tasks", tasks_json.as_str());

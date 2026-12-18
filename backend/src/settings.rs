@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use crate::clone::default_ci_json_value;
 use crate::clone::default_terminal_command;
+use crate::powershellrunner::default_path_to_shell;
 use crate::runner::ProjectGetParams;
 use crate::taskrunner;
 use actix_web::http::header::ContentType;
@@ -34,6 +35,12 @@ pub async fn settings_page(params: web::Query<ProjectGetParams>) -> impl Respond
         serde_json::to_string(&settings.scheduled_runs.clone().unwrap_or_default())
             .unwrap_or_else(|_| "[]".to_string());
 
+    let path_to_shell = settings
+        .path_to_shell
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(default_path_to_shell);
+
     let content = html! {{
         <!doctype html>
         <html lang="en">
@@ -62,6 +69,7 @@ pub async fn settings_page(params: web::Query<ProjectGetParams>) -> impl Respond
                         clean="$(settings.clean.unwrap_or_default())"
                         terminal="$(settings.terminal.unwrap_or_default())"
                         base-shell="$(settings.base_shell.unwrap_or_default())"
+                        path_to_shell="$(path_to_shell)"
                         custom="$(commands_json)"
                         scheduled="$(scheduled_json)"
                         tasks="$(tasks_json)"
@@ -95,7 +103,8 @@ pub async fn save_settings(
         "tasks": task_rows,
         "run-default": run_all,
         "scheduled-run": scheduled_runs,
-        "base-shell": build_commands.base_shell.clone().unwrap_or_default()
+        "base-shell": build_commands.base_shell.clone().unwrap_or_default(),
+        "path-to-shell": build_commands.path_to_shell.clone().filter(|value| !value.trim().is_empty()).unwrap_or_else(default_path_to_shell)
     });
 
     let update_settings = serde_json::to_string_pretty(&settings_json);
@@ -213,7 +222,10 @@ pub async fn remove_project(params: web::Query<ProjectGetParams>) -> impl Respon
 }
 
 fn load_settings_for_ui(project_path: &std::path::Path) -> BuildCommands {
-    let defaults = BuildCommands::default();
+    let defaults = BuildCommands {
+        path_to_shell: Some(default_path_to_shell()),
+        ..BuildCommands::default()
+    };
 
     let config_string = match std::fs::read_to_string(project_path) {
         Ok(contents) => contents,
@@ -221,8 +233,17 @@ fn load_settings_for_ui(project_path: &std::path::Path) -> BuildCommands {
     };
 
     let parsed: BuildCommands = serde_json::from_str(config_string.as_str()).unwrap_or_default();
-
     let mut settings = parsed;
+
+    settings.path_to_shell = serde_json::from_str::<serde_json::Value>(config_string.as_str())
+        .ok()
+        .and_then(|json| {
+            json.get("path-to-shell")?
+                .as_str()
+                .map(|value| value.trim().to_string())
+        })
+        .filter(|value| !value.is_empty())
+        .or_else(|| Some(default_path_to_shell()));
     if settings
         .terminal
         .as_deref()

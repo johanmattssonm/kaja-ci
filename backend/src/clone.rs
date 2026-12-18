@@ -166,20 +166,50 @@ pub fn default_ci_json_value() -> serde_json::Value {
                 "frequency": "daily",
                 "at": "21:00"
             }
-        ]
+        ],
+        "path-to-shell": default_path_to_shell()
     })
 }
 
 pub fn ensure_project_ci_defaults(project_path: &Path) -> Result<(), String> {
     let ci_path = project_path.join("ci.json");
 
-    if ci_path.exists() {
+    if !ci_path.exists() {
+        let defaults = default_ci_json_value();
+        let content = serde_json::to_string_pretty(&defaults)
+            .map_err(|err| format!("Failed to serialize default ci.json: {err}"))?;
+
+        return std::fs::write(ci_path.as_path(), content)
+            .map_err(|err| format!("Failed to write {}: {err}", ci_path.display()));
+    }
+
+    let content = std::fs::read_to_string(ci_path.as_path())
+        .map_err(|err| format!("Failed to read {}: {err}", ci_path.display()))?;
+
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(content.as_str()) else {
+        return Ok(());
+    };
+
+    let Some(object) = value.as_object_mut() else {
+        return Ok(());
+    };
+
+    let is_unset = object
+        .get("path-to-shell")
+        .and_then(|value| value.as_str())
+        .is_none_or(|value| value.trim().is_empty());
+
+    if !is_unset {
         return Ok(());
     }
 
-    let defaults = default_ci_json_value();
-    let content = serde_json::to_string_pretty(&defaults)
-        .map_err(|err| format!("Failed to serialize default ci.json: {err}"))?;
+    object.insert(
+        "path-to-shell".to_string(),
+        serde_json::Value::String(default_path_to_shell()),
+    );
+
+    let content = serde_json::to_string_pretty(&value)
+        .map_err(|err| format!("Failed to serialize ci.json: {err}"))?;
 
     std::fs::write(ci_path.as_path(), content)
         .map_err(|err| format!("Failed to write {}: {err}", ci_path.display()))

@@ -14,7 +14,6 @@ use std::{
     time::Duration,
 };
 
-#[cfg(windows)]
 use std::path::PathBuf;
 use tokio::sync::{broadcast, mpsc as tokio_mpsc};
 
@@ -178,16 +177,7 @@ pub async fn main_powershell_detached(
     let (output_tx, output_rx) = mpsc::channel::<Vec<u8>>();
     let (power_output_stream, _) = broadcast::channel::<Vec<u8>>(POWER_OUTPUT_BROADCAST_CAPACITY);
 
-    let mut child_cmd = CommandBuilder::new(resolve_powershell_exe());
-    child_cmd.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-Command",
-        format!(
-            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
-        )
-        .as_str(),
-    ]);
+    let mut child_cmd = shell_command_builder(folder, command, false);
     child_cmd.cwd(folder);
     child_cmd.env("TERM", "xterm-256color");
     child_cmd.env("COLORTERM", "truecolor");
@@ -476,17 +466,7 @@ pub fn run_in_powershell(
         pixel_height: 0,
     })?;
 
-    let mut cmd = CommandBuilder::new(resolve_powershell_exe());
-    cmd.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NoExit",
-        "-Command",
-        format!(
-            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
-        )
-        .as_str(),
-    ]);
+    let mut cmd = shell_command_builder(folder, command, true);
     cmd.cwd(folder);
     cmd.env("TERM", "xterm-256color");
     cmd.env("COLORTERM", "truecolor");
@@ -537,6 +517,77 @@ pub fn resolve_powershell_exe() -> String {
 #[cfg(not(windows))]
 pub fn resolve_powershell_exe() -> String {
     power_env_override().unwrap_or_else(|| "pwsh".to_string())
+}
+
+pub fn default_path_to_shell() -> String {
+    #[cfg(windows)]
+    {
+        format!("\"{}\"", resolve_windows_powershell_exe())
+    }
+
+    #[cfg(not(windows))]
+    {
+        "/bin/sh -c".to_string()
+    }
+}
+
+pub fn load_path_to_shell(project_folder: &str) -> String {
+    let ci_json = PathBuf::from(project_folder).join("ci.json");
+
+    fs::read_to_string(ci_json)
+        .ok()
+        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
+        .and_then(|json| {
+            json.get("path-to_-hell")?
+                .as_str()
+                .map(|value| value.trim().to_string())
+        })
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(default_path_to_shell)
+}
+
+// Quoted program paths (e.g. `"C:\Program Files\...\pwsh.exe" -NoProfile`) keep spaces;
+// everything else is split on whitespace.
+pub fn split_shell_spec(spec: &str) -> (String, Vec<String>) {
+    let spec = spec.trim();
+    let (program, rest) = match spec.strip_prefix('"') {
+        Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+        None => spec.split_once(char::is_whitespace).unwrap_or((spec, "")),
+    };
+
+    let args = rest.split_whitespace().map(str::to_string).collect();
+    (program.to_string(), args)
+}
+
+fn is_powershell_program(program: &str) -> bool {
+    let file_name = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+
+    matches!(file_name.trim_end_matches(".exe"), "pwsh" | "powershell")
+}
+
+pub fn shell_command_builder(folder: &str, command: &str, keep_open: bool) -> CommandBuilder {
+    let (program, mut args) = split_shell_spec(load_path_to_shell(folder).as_str());
+
+    if is_powershell_program(program.as_str()) {
+        args.extend(["-NoLogo".to_string(), "-NoProfile".to_string()]);
+        if keep_open {
+            args.push("-NoExit".to_string());
+        }
+        args.push("-Command".to_string());
+        args.push(format!(
+            "if (Get-Variable -Name PSStyle -ErrorAction SilentlyContinue) {{ $PSStyle.OutputRendering = 'Ansi' }}; Remove-Module PSReadLine -ErrorAction SilentlyContinue; {command}"
+        ));
+    } else {
+        args.push(command.to_string());
+    }
+
+    let mut cmd = CommandBuilder::new(program);
+    cmd.args(args);
+    cmd
 }
 
 fn normalize_line_endings_for_pty(input: &[u8]) -> Vec<u8> {

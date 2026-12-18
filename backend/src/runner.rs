@@ -1932,20 +1932,6 @@ fn runner_shell_label() -> String {
     }
 }
 
-fn mirror_powershell_stdout_to_terminal(
-    task_key: &str,
-    stdout_tx: &broadcast::Sender<String>,
-    chunk: &str,
-) {
-    let _ = (task_key, stdout_tx, chunk);
-    // Intentionally no-op.
-    //
-    // The PTY read loop already emits a normalized terminal update payload
-    // (including cursor position) for every chunk via `queue_terminal_update`.
-    // Mirroring the raw chunk a second time causes duplicate/concatenated
-    // command lines in the web terminal (for example `lsls ls -ls -h`).
-}
-
 fn normalize_windows_stdin(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     let mut prev_was_cr = false;
@@ -2016,18 +2002,7 @@ fn parse_command(
     _interactive_terminal: bool,
 ) -> Result<CommandBuilder, String> {
     let command = command.ok_or_else(|| "No command".to_string())?;
-
-    let mut cmd = if cfg!(windows) {
-        let mut cmd = CommandBuilder::new(resolve_powershell_exe());
-        cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]);
-        cmd.arg(command.as_str());
-        cmd
-    } else {
-        let mut cmd = CommandBuilder::new("sh");
-        cmd.arg("-lc");
-        cmd.arg(command.as_str());
-        cmd
-    };
+    let mut cmd = shell_command_builder(folder, command.as_str(), false);
 
     cmd.cwd(folder);
     apply_terminal_env(&mut cmd, TERMINAL_PTY_ROWS, TERMINAL_PTY_COLS);
@@ -2220,6 +2195,7 @@ pub fn handle_detached_action_exit(
     command: Option<String>,
 ) {
     let status = wait_for_exit(child);
+
     let aborted = APP_DATA
         .blocking_write()
         .aborted_task_keys

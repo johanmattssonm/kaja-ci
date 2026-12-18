@@ -141,6 +141,9 @@ pub struct BuildCommands {
     pub order: Option<HashMap<String, i32>>,
     #[serde(rename = "run-default")]
     pub run_all: Option<Vec<String>>,
+    #[serde(default)]
+    #[serde(rename = "path-to-shell")]
+    pub path_to_shell: Option<String>,
 }
 
 impl Default for BuildCommands {
@@ -154,6 +157,7 @@ impl Default for BuildCommands {
             clean: None,
             terminal: None,
             base_shell: None,
+            path_to_shell: None,
             custom_comands: None,
             scheduled_runs: None,
             tasks: None,
