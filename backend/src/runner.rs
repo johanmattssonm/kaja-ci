@@ -975,7 +975,6 @@ pub async fn control_ws(
         let mut session = session;
 
         while let Some(Ok(msg)) = msg_stream.recv().await {
-            println!("Received control massage in backend {:?}", msg);
             handle_message(msg, &mut session, stdin_state.clone()).await;
         }
     });
@@ -1519,9 +1518,8 @@ async fn process_attach_action(
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
         println!("Task to attatch {:?}", state.task_key);
-        send_test_message("TEST_MESSAGE_START", session, task_key.as_str()).await;
+        send_test_message("Start: ", session, task_key.as_str()).await;
         send_previous_history(&action, session).await;
-        send_test_message("TEST_MESSAGE_HISTORY_SENT", session, task_key.as_str()).await;
     }
 
     if let Some(all_rx) = all_rx {
@@ -1576,7 +1574,6 @@ fn task_final_status(app: &AppData, task_key: &str) -> Option<&'static str> {
 
 async fn send_test_message(mess: &str, session: &mut Session, task_key: &str) {
     let message = format!("{mess} {task_key}");
-    println!("Sending test message to websocket: {message}");
 
     let action = ActionResponse {
         stdout: Some(message),
@@ -1713,7 +1710,6 @@ async fn handle_message(
     match msg {
         Message::Text(text) => {
             let text = text.to_string();
-            println!("WS {text}");
             process_ws_message(text, session, stdin_state).await
         }
         Message::Close(_) => {}
@@ -2807,8 +2803,6 @@ fn broadcast_task_stdout(task_key: &str, stdout_tx: &broadcast::Sender<String>, 
 }
 
 fn broadcast_task_status(stdout_tx: &broadcast::Sender<String>, status: &str) {
-    println!("broadcast_task_status {status}");
-
     if let Some(payload) = status_response_json(status) {
         let _ = all_stream().send(payload.clone());
         let _ = stdout_tx.send(payload);
