@@ -956,15 +956,15 @@ pub async fn control_ws(
 }
 
 fn normalize_project_folder(path: &str) -> PathBuf {
-    let normalized = path.trim().to_string();
-
-    // Accept Windows paths where URL/JSON encoding accidentally used '/'.
     // Example: C:/Users/johan/.kaja-ci/projects/kaja-web
     #[cfg(windows)]
     {
+        let mut normalized = path.trim().to_string();
         normalized = normalized.replace('/', "\\");
+        return PathBuf::from(normalized)
     }
 
+    #[cfg(not(windows))]
     PathBuf::from(normalized)
 }
 

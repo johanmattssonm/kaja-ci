@@ -241,6 +241,7 @@ impl ConsoleComponent {
             .unwrap_or_default();
 
         let custom_label: String = self.get_attribute("custom_label").unwrap_or_default();
+        let command: String = self.get_attribute("command").unwrap_or_default();
         let show_connect_button = action == "terminal" && task_key.is_empty() && !has_connected;
         let preserve_previous_output = action == "terminal" && has_connected;
 
@@ -290,7 +291,8 @@ impl ConsoleComponent {
                             href="#"
                             data-project="$(project)"
                             data-action="$(custom_label)"
-                            onclick="startTask(this.dataset.project, this.dataset.action)">
+                            data-command="$(command)"
+                            onclick="startTaskWithCommand(this.dataset.project, this.dataset.action, this.dataset.command)">
                                 Run
                         </button>
                     </markup>

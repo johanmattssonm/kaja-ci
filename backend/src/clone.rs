@@ -109,7 +109,7 @@ pub fn normalize_project_path(path: &Path) -> String {
 pub fn default_terminal_command() -> String {
     #[cfg(target_os = "windows")]
     {
-        return r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe".to_string();
+        return "powershell.exe".to_string();
     }
 
     #[cfg(target_os = "macos")]
@@ -379,7 +379,13 @@ pub(crate) fn clone_page(params: &CloneParams, compact: bool) -> HttpResponse {
                         }
                     </rust>
 
-                    <console-component project="$project" action="clone" command="$clone_command" clone_target="$clone_target"></console-component>
+                    <console-component
+                        project="$project"
+                        action="clone"
+                        custom_label="clone"
+                        command="$clone_command"
+                        clone_target="$clone_target">
+                    </console-component>
                 </main>
             </body>
         </html>
