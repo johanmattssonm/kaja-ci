@@ -87,7 +87,7 @@ impl Component for ConsoleComponent {
             return;
         }
 
-        if action == "history-log" {
+        if action == "history-log" || action == "Log" {
             if project.is_empty() && file.is_empty() {
                 return;
             }
@@ -267,13 +267,19 @@ impl ConsoleComponent {
             </rust>
             <p>Task: $(action)</p>
 
-            <button
-                href="#"
-                data-project="$(project)"
-                data-action="$(custom_label)"
-                onclick="startTask(this.dataset.project, this.dataset.action)">
-                    Run
-            </button>
+            <rust>
+                if action != "Log" {
+                    <markup>
+                        <button
+                            href="#"
+                            data-project="$(project)"
+                            data-action="$(custom_label)"
+                            onclick="startTask(this.dataset.project, this.dataset.action)">
+                                Run
+                        </button>
+                    </markup>
+                }
+            </rust>
 
             <button
                 data-project="$(project)"
