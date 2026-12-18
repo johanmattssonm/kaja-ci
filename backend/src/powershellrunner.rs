@@ -421,7 +421,6 @@ fn run_in_powershell_io(
     let child_wait_thread = thread::spawn(move || {
         let status = wait_for_exit(child).ok();
         let ok = status.as_ref().is_some_and(|exit| exit.exit_code() == 0);
-        println!("[power child] exited with status: {status:?}");
         let _ = child_exit_tx.send(ok);
     });
 

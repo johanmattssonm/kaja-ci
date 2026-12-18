@@ -447,8 +447,6 @@ struct TaskWebsocketParams {
 }
 
 pub async fn info_ws(req: HttpRequest, body: web::Payload) -> Result<HttpResponse, Error> {
-    println!("New websocket request in taskrunner");
-
     let requested_project = web::Query::<TaskWebsocketParams>::from_query(req.query_string())
         .ok()
         .and_then(|query| query.into_inner().project)
@@ -480,8 +478,6 @@ pub async fn info_ws(req: HttpRequest, body: web::Payload) -> Result<HttpRespons
         && !sent_initial_status
         && is_run_all_running(requested_project.as_str())
     {
-        println!("Fallback.");
-
         let fallback_running_status = TaskRunningStatus {
             ok: true,
             running: true,
@@ -500,8 +496,6 @@ pub async fn info_ws(req: HttpRequest, body: web::Payload) -> Result<HttpRespons
     }
 
     actix_web::rt::spawn(async move {
-        println!("Spawn WS handle");
-
         loop {
             tokio::select! {
                 incoming = msg_stream.recv() => {
@@ -514,8 +508,6 @@ pub async fn info_ws(req: HttpRequest, body: web::Payload) -> Result<HttpRespons
                 status = status_rx.recv() => {
                     match status {
                         Ok(payload) => {
-                            println!("Received info massage in backend {payload}");
-
                             let should_send = if requested_project.is_empty() {
                                 true
                             } else {

@@ -966,8 +966,6 @@ pub async fn control_ws(
     req: HttpRequest,
     body: web::Payload,
 ) -> Result<actix_web::HttpResponse, Error> {
-    println!("New websocket request in runner");
-
     let (response, session, mut msg_stream) = handle(&req, body)?;
     let stdin_state = Arc::new(Mutex::new(BuildInputState::default()));
 
@@ -1161,8 +1159,6 @@ async fn attach_to_powershell_session(
     stdin_state: Arc<Mutex<BuildInputState>>,
     task_key: &str,
 ) -> bool {
-    println!("Attaching to key {task_key}");
-
     // Snapshot and subscribe under one read guard: the drainer appends and broadcasts
     // under the write lock, so no chunk can fall between the two.
     let (history, output_rx) = {
@@ -1286,7 +1282,6 @@ fn spawn_log_forwarder(session: &Session, source: LogSource) {
                         .is_err()
                     {
                         // Client went away. History keeps filling via the drainer.
-                        println!("Log forwarder exited.");
                         break;
                     }
                 }
@@ -1442,7 +1437,6 @@ async fn is_conflict(action: &Action) -> bool {
     );
 
     if is_terminal {
-        println!("is_terminal");
         return false;
     }
 
@@ -1456,7 +1450,6 @@ async fn is_conflict(action: &Action) -> bool {
     }
 
     if !same_project && app.running_project != "".to_string() {
-        println!("not same_project");
         return true;
     }
 
@@ -1477,8 +1470,6 @@ async fn process_attach_action(
         send_status(session, "FAILED").await;
         return;
     };
-
-    println!("WebSocket attached to task: {task_key}");
 
     let mut all_rx = None;
 
@@ -1517,7 +1508,6 @@ async fn process_attach_action(
     if !task_key.starts_with("terminal-") {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
-        println!("Task to attatch {:?}", state.task_key);
         send_test_message("Start: ", session, task_key.as_str()).await;
         send_previous_history(&action, session).await;
     }
@@ -1714,7 +1704,7 @@ async fn handle_message(
         }
         Message::Close(_) => {}
         _ => {
-            println!("Unexpected WebSocket message");
+            eprintln!("Unexpected WebSocket message");
         }
     }
 }
@@ -1727,7 +1717,7 @@ async fn process_ws_message(
     let action = serde_json::from_str(text.as_str());
 
     if action.is_err() {
-        println!("Failed to parse action. {:?}", text);
+        eprintln!("Failed to parse action. {:?}", text);
         return;
     }
 
@@ -2008,10 +1998,6 @@ fn runner_shell_label() -> String {
     }
 }
 
-fn debug_log_shell_output(chunk: &str) {
-    println!("stdout:\n{}", chunk);
-}
-
 fn mirror_powershell_stdout_to_terminal(
     task_key: &str,
     stdout_tx: &broadcast::Sender<String>,
@@ -2088,8 +2074,6 @@ fn debug_log_windows_stdin_bytes(input: &str) {
             byte
         );
     }
-
-    println!("powershell stdin bytes: {rendered}");
 }
 
 fn parse_command(
@@ -2231,7 +2215,6 @@ fn run_detached_action_pty_reader_loop<R: Read>(
                     }
 
                     if !chunk.is_empty() {
-                        debug_log_shell_output(chunk.as_str());
                         state.feed(chunk.as_str());
 
                         broadcast_terminal_update(
@@ -2331,9 +2314,7 @@ pub fn handle_detached_action_exit(
                             );
                         } else {
                             match crate::clone::load_settings() {
-                                Ok(settings) => {
-                                    println!("{:?}", settings);
-                                }
+                                Ok(_settings) => {}
                                 Err(_) => {
                                     eprintln!("No settings.")
                                 }
@@ -2527,11 +2508,9 @@ async fn start_detached_action(
     };
 
     if use_powershell_mode() {
-        println!("Powershell enabled, running.");
         return start_detached_action_powershell(task_key.as_str(), &action, None).await;
     }
 
-    println!("Regular *nix shell.");
     start_detached_action_nix(
         task_key.as_str(),
         action_name.as_str(),
@@ -2557,10 +2536,8 @@ async fn start_detached_action_powershell(
     }
 
     let action_name = action.action.as_str();
-    println!("start_detached_action_powershell {action_name}");
 
     let Some(configured_command) = resolve_action_command(action) else {
-        println!("No command in start_detached_action_powershell");
         return Err(RunTaskError::NoCommandConfigured(action.action.clone()));
     };
 

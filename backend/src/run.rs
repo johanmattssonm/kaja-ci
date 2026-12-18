@@ -5,8 +5,6 @@ use crate::app::APP_DATA;
 use crate::runner::{RunGetParams, RunTaskError, delete_previous_history, start_run_task};
 
 async fn run_with_params(params: RunGetParams) -> impl Responder {
-    println!("/run {0}", params.task_key);
-
     if let Some(cmd) = &params.command
         && cmd != "terminal"
     {
@@ -35,20 +33,15 @@ async fn run_with_params(params: RunGetParams) -> impl Responder {
 
     if let Err(err) = &task {
         eprintln!("Failed to start task: {err}");
-    } else {
-        println!("Started {}", task.as_ref().unwrap());
     }
 
     delete_previous_history(&params.project).await;
 
     match task {
-        Ok(task_key) => {
-            println!("running {task_key}");
-            HttpResponse::Ok().json(serde_json::json!({
-                "ok": true,
-                "task": task_key
-            }))
-        }
+        Ok(task_key) => HttpResponse::Ok().json(serde_json::json!({
+            "ok": true,
+            "task": task_key
+        })),
         Err(err) => {
             let message = err.to_string();
             eprintln!("failed running because {message}");
