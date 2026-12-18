@@ -383,7 +383,7 @@ impl ProjectStatusComponent {
 
                                     if !custom_label.is_empty() {
                                         <markup>
-                                            <button class="project-action-button" onclick="goTo('/custom?project=$(encoded_project)&custom_label=$(encoded_task_action)')">$custom_label</button>
+                                            <button class="project-action-button" onclick="goTo('/run-task?project=$(encoded_project)&custom_label=$(encoded_task_action)')">$custom_label</button>
                                         </markup>
                                     }
                                 }

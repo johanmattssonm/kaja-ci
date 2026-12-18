@@ -813,7 +813,7 @@ fn task_href(action: &str, project: &str) -> String {
         "terminal" => format!("/terminal?project={project}"),
         "run-default" => format!("/log?project={project}&action=run-default"),
         "history-log" => format!("/log?project={project}"),
-        custom => format!("/custom?project={project}&custom_label={custom}"),
+        custom => format!("/run-task?project={project}&custom_label={custom}"),
     }
 }
 

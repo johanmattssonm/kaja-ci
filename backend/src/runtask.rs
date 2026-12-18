@@ -7,7 +7,7 @@ use crate::branch::{current_branch_or_label, latest_commit_or_empty};
 use crate::logs::latest_metadata_for_project_action;
 use crate::runner::ProjectGetParams;
 
-#[actix_web::get("/custom")]
+#[actix_web::get("/run-task")]
 pub async fn custom(params: web::Query<ProjectGetParams>) -> impl Responder {
     if params.custom_label.is_none() {
         let content = html! {{

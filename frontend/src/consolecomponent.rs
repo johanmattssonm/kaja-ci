@@ -642,7 +642,7 @@ fn task_href(task_key: &str, project: &str) -> String {
         "clean" => format!("/clean?project={project}"),
         "terminal" => format!("/terminal?project={project}"),
         custom => format!(
-            "/custom?project={project}&custom_label={}",
+            "/run-task?project={project}&custom_label={}",
             url_encode(custom)
         ),
     }

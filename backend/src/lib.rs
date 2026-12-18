@@ -14,7 +14,7 @@ mod branch;
 
 mod clean;
 mod clone;
-mod custom;
+mod runtask;
 
 mod index;
 mod logs;
@@ -95,7 +95,7 @@ pub async fn run_server(_session_key: String) -> io::Result<()> {
             .service(run::run_post)
             .service(taskrunner::run)
             .service(status::status)
-            .service(custom::custom)
+            .service(runtask::custom)
             .service(logs::log_page)
             .service(logs::latest_log)
             .service(logs::latest_log_raw)

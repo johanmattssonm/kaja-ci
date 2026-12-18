@@ -7,7 +7,7 @@ Kaja CI is a local CI tool for running project automation tasks (build, test, re
 It runs entirely on your machine:
 - Written in Rust
 - WebAssembly frontend
-- WebSocket streaming for live task output
+- Streaming for live task output
 - Integrates well with the terminal on your system and supports running command in a terminal emulator in the browser.
 
 ## What it does
@@ -20,7 +20,7 @@ It runs entirely on your machine:
   - `release`
   - `clean`
   - `custom commands`
-- Stream task logs live in the browser
+- Stream task logs live
 - Persist logs/history under `~/.kaja-ci/logs`
 - Provides a terminal in the webview that puts you rigth into the project folder
 
