@@ -1267,7 +1267,6 @@ fn spawn_log_forwarder(session: &Session, source: LogSource) {
                 loop {
                     match stdout_rx.recv().await {
                         Ok(chunk) => {
-                            std::println!("{}", chunk.trim_end());
                             if send_ws_text(&mut forward_session, chunk).await.is_err() {
                                 break;
                             }
@@ -2488,7 +2487,8 @@ async fn start_detached_action_nix(
     }) {
         Ok(pair) => pair,
         Err(err) => {
-            let message = format!("failed to allocate PTY: {err}\n");
+            let message = format!("Failed to allocate PTY: {err}\n");
+
             persist_detached_start_failure(
                 requested_task_key,
                 action_name,
@@ -2497,6 +2497,7 @@ async fn start_detached_action_nix(
                 message.as_str(),
             )
             .await;
+
             return Err(RunTaskError::Internal(message.trim_end().to_string()));
         }
     };
@@ -2506,6 +2507,7 @@ async fn start_detached_action_nix(
         Err(err) => {
             eprintln!("Failed to start command\n{err}\n");
             let message = format!("Failed to start command\n{err}\n");
+
             persist_detached_start_failure(
                 requested_task_key,
                 action_name,
@@ -2514,6 +2516,7 @@ async fn start_detached_action_nix(
                 message.as_str(),
             )
             .await;
+
             return Err(RunTaskError::Internal(
                 "Failed to start command".to_string(),
             ));
@@ -2770,12 +2773,6 @@ fn run_build_pty_reader_loop<R: Read>(
                     }
 
                     if !chunk.is_empty() {
-                        mirror_powershell_stdout_to_terminal(
-                            task_key.as_str(),
-                            &stdout_tx,
-                            chunk.as_str(),
-                        );
-
                         state.feed(&chunk);
 
                         if !queue_terminal_update(&tx, &state, chunk, force_screen) {
@@ -2794,7 +2791,6 @@ fn run_build_pty_reader_loop<R: Read>(
                     continue;
                 }
 
-                mirror_powershell_stdout_to_terminal(task_key.as_str(), &stdout_tx, chunk.as_str());
                 state.feed(&chunk);
                 mark_activity(&last_activity);
 

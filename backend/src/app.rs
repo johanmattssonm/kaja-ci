@@ -285,8 +285,6 @@ impl AppData {
             };
 
         let Some(task) = self.tasks.get_mut(key) else {
-            eprintln!("Task was not running.");
-
             if running_key == key {
                 self.running_task = None;
                 self.running_task_name.clear();

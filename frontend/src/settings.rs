@@ -272,11 +272,10 @@ impl SettingsComponent {
             </div>
 
             <p>
-                <label for="path-to-shell">Full Path to Shell</label>
+                <label for="path-to-shell">Full Path to Shell Interpreter</label>
                 <div class="custom-command-inputs">
                     <input id="path-to-shell" name="path-to-shell" type="text" value="$(path_to_shell)" />
                 </div>
-                <br>
             </p>
 
             <button id="save-button-$id" class="settings-save-button" onclick="saveSettings('$id')">Save</button>
@@ -290,8 +289,6 @@ impl SettingsComponent {
                 </div>
             </dialog>
         }};
-
-        log!("path_to_shell", path_to_shell);
 
         element.set_inner_html(content.as_str());
 

@@ -538,7 +538,7 @@ pub fn load_path_to_shell(project_folder: &str) -> String {
         .ok()
         .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
         .and_then(|json| {
-            json.get("path-to_-hell")?
+            json.get("path-to-shell")?
                 .as_str()
                 .map(|value| value.trim().to_string())
         })

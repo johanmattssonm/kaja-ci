@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use crate::powershellrunner::default_path_to_shell;
 use crate::settingsfile::{
     AppSettings, kaja_ci_base_dir, kaja_ci_projects_dir, kaja_ci_settings_path,
 };
