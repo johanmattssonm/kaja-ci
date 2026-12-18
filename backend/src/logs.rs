@@ -431,8 +431,21 @@ fn combined_raw_log_for_project(project: &str) -> Vec<u8> {
     let mut seen_raw_files = HashSet::new();
     let mut combined = Vec::<u8>::new();
 
-    for metadata in metadata_for_project(Some(project)) {
+    let records = metadata_for_project(Some(project));
+    let latest_run_all_started_at = records
+        .iter()
+        .find(|metadata| metadata.action == "run-default")
+        .and_then(|metadata| parse_rfc3339(metadata.started_at.as_str()));
+
+    for metadata in records.into_iter().rev() {
         if !seen_raw_files.insert(metadata.raw_file.clone()) {
+            continue;
+        }
+
+        if let Some(run_started_at) = latest_run_all_started_at
+            && parse_rfc3339(metadata.started_at.as_str())
+                .is_some_and(|task_started_at| task_started_at < run_started_at)
+        {
             continue;
         }
 
@@ -491,6 +504,7 @@ fn append_combined_log_entry(target: &mut Vec<u8>, metadata: &TaskHistoryMetadat
         "===== {} ({}) {} =====\n",
         metadata.action, metadata.status, metadata.project
     );
+
     target.extend_from_slice(header.as_bytes());
     target.extend_from_slice(content);
 }
