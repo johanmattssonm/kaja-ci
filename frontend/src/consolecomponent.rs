@@ -264,8 +264,13 @@ impl ConsoleComponent {
                         <p>Latest Built Commit: $(latest_built_commit)</p>
                     </markup>
                 }
+
+                if action != "Log" && action != "history-log" {
+                    <markup>
+                        <p>Task: $(action)</p>
+                    </markup>
+                }
             </rust>
-            <p>Task: $(action)</p>
 
             <rust>
                 if action != "Log" {
@@ -279,18 +284,22 @@ impl ConsoleComponent {
                         </button>
                     </markup>
                 }
-            </rust>
 
-            <button
-                data-project="$(project)"
-                onclick="abort(this.dataset.project)">
-                    Abort
-            </button>
+                if action != "Log" {
+                    <markup>
+                        <button
+                            data-project="$(project)"
+                            onclick="abort(this.dataset.project)">
+                                Abort
+                        </button>
+                    </markup>
+                }
+            </rust>
 
             <pre id="$(id)-output" class="$(output_class)" tabindex="0"></pre>
 
             <rust>
-                if action == "history-log" {
+                if action == "history-log" || action == "Log" {
                     <markup>
                         <p><a href="#" onclick="exportLogPlainText(); return false;">Export as plain text</a></p>
                     </markup>

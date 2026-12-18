@@ -612,7 +612,7 @@ async fn run_all_for_project(project: String) -> bool {
     append_run_all_history_line(
         history.as_ref(),
         format!(
-            "[{}] [run-default] started project: {}\n",
+            "[{}] [run-default] started CI task for project: {}\n",
             now_time_string(),
             project
         )
