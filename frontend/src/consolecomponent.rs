@@ -95,7 +95,10 @@ impl Component for ConsoleComponent {
             setup_log_output_shortcuts(&id);
 
             if action == "Log"
-                && self.get_attribute_string("auto_connect").unwrap_or_default() == "true"
+                && self
+                    .get_attribute_string("auto_connect")
+                    .unwrap_or_default()
+                    == "true"
             {
                 spawn_local(attach_running_log(id, project, file, log_action));
                 return;
@@ -559,6 +562,7 @@ struct AbortResponse {
 #[derive(Deserialize)]
 struct RunTaskResponse {
     ok: bool,
+    already_running_task: bool,
     task: Option<String>,
     message: Option<String>,
 }
@@ -584,7 +588,6 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
         endpoint.push_str(url_encode(command).as_str());
     }
 
-    log!("start task post");
     let response = match gloo_net::http::Request::post(endpoint.as_str())
         .send()
         .await
@@ -606,8 +609,6 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
         }
     };
 
-    log!("parse RunTaskResponse");
-
     let payload: RunTaskResponse = match serde_json::from_str(body.as_str()) {
         Ok(payload) => payload,
         Err(err) => {
@@ -616,13 +617,17 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
         }
     };
 
+    if payload.already_running_task {
+        try_inner_text("#status", "There is already a task running.");
+        return None;
+    }
+
     if payload.ok {
         if let Some(task) = payload.task {
-            log!("Got task", &task);
             return Some(task);
         }
 
-        gloo::console::error!("Missing task key in /run response");
+        error!("Missing task key in /run response");
         return None;
     }
 
@@ -637,7 +642,6 @@ async fn start_task(project: &str, action: &str, command: Option<&str>) -> Optio
         try_inner_text("#status", "Failed to start task");
     }
 
-    log!("End start task");
     None
 }
 
