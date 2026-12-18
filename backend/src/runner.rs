@@ -2751,8 +2751,6 @@ fn run_build_pty_reader_loop<R: Read>(
     mut reader: R,
     rows: u16,
     cols: u16,
-    task_key: String,
-    stdout_tx: broadcast::Sender<String>,
     tx: mpsc::Sender<OutputPacket>,
     last_activity: Arc<AtomicU64>,
     force_screen: bool,
@@ -3085,22 +3083,10 @@ async fn start_build(
     // We still switch to SCREEN automatically when the process enters the
     // alternate screen buffer (handled by TerminalScreen state).
     let force_screen = false;
-
     let last_activity_reader = last_activity.clone();
-    let task_key_reader = task_key.clone();
-    let stdout_tx_reader = stdout_tx.clone();
 
     std::thread::spawn(move || {
-        run_build_pty_reader_loop(
-            reader,
-            rows,
-            cols,
-            task_key_reader,
-            stdout_tx_reader,
-            tx,
-            last_activity_reader,
-            force_screen,
-        );
+        run_build_pty_reader_loop(reader, rows, cols, tx, last_activity_reader, force_screen);
     });
 
     // Write WebSocket input to PTY.
