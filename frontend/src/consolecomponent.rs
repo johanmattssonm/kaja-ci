@@ -93,6 +93,14 @@ impl Component for ConsoleComponent {
             }
 
             setup_log_output_shortcuts(&id);
+
+            if action == "Log"
+                && self.get_attribute_string("auto_connect").unwrap_or_default() == "true"
+            {
+                spawn_local(attach_running_log(id, project, file, log_action));
+                return;
+            }
+
             load_latest_raw_log(id, project, file, log_action);
             return;
         }
@@ -285,7 +293,7 @@ impl ConsoleComponent {
                     </markup>
                 }
 
-                if action != "Log" {
+                if action != "Log" || !task_key.is_empty() {
                     <markup>
                         <button
                             data-project="$(project)"
@@ -787,6 +795,26 @@ async fn connect_to_task(id: String, project: String) {
 
         connect_console_view(id, task_key, project, connection_id, true).await;
     });
+}
+
+async fn attach_running_log(id: String, project: String, file: String, log_action: String) {
+    let Some(task_key) = fetch_running_task_key(project.as_str()).await else {
+        load_latest_raw_log(id, project, file, log_action);
+        return;
+    };
+
+    let Some(component) = get_element_by_id(id.as_str()) else {
+        error!("No console component found.", id.as_str());
+        return;
+    };
+
+    let connection_id = js_sys::Date::now().to_string();
+
+    let _ = component.set_attribute("task_exited", "false");
+    let _ = component.set_attribute("connection_id", connection_id.as_str());
+    let _ = component.set_attribute("task_key", task_key.as_str());
+
+    connect_console_view(id, task_key, project, connection_id, true).await;
 }
 
 #[derive(Deserialize)]

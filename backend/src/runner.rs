@@ -1381,35 +1381,11 @@ async fn is_conflict(action: &Action) -> bool {
     let running_task_key = app.running_task_key_for_project(app.running_project.as_str());
     let matching_key = action.task_key.is_some() && action.task_key == running_task_key;
 
-    println!(
-        "is_terminal: {:?}     {:?}     {:?}",
-        is_terminal,
-        &task_key,
-        Some("terminal")
-    );
-
-    println!(
-        "matching_key????       {:?}     {:?} ",
-        action.task_key.as_ref(),
-        running_task_key
-    );
-
-    println!(
-        "same_project????       {:?}     {:?} ",
-        action.project.as_deref(),
-        Some(app.running_project.as_str()),
-    );
-
     if is_terminal {
         return false;
     }
 
     if matching_key {
-        println!(
-            "matching_key {:?} {:?} ",
-            action.task_key.as_ref(),
-            running_task_key
-        );
         return false;
     }
 
@@ -1452,7 +1428,7 @@ async fn process_attach_action(
             }
         }
 
-        send_debug_message("There is already another task running.", session, &action).await;
+        send_debug_message("There is already another task running.", session).await;
         return;
     }
 
@@ -1467,7 +1443,7 @@ async fn process_attach_action(
     if !task_key.starts_with("terminal-") {
         let mut state = stdin_state.lock().await;
         state.task_key = Some(task_key.clone());
-        send_debug_message("Start:\n", session, &action).await;
+        send_debug_message("Starting task.", session).await;
         send_previous_history(&action, session).await;
     }
 
@@ -1521,8 +1497,8 @@ fn task_final_status(app: &AppData, task_key: &str) -> Option<&'static str> {
         })
 }
 
-async fn send_debug_message(mess: &str, session: &mut Session, action: &Action) {
-    let message = format!("{mess} {:?} {:?}\n", action.action, action.project);
+async fn send_debug_message(mess: &str, session: &mut Session) {
+    let message = format!("{mess}\n");
 
     let action = ActionResponse {
         stdout: Some(message),
@@ -1538,7 +1514,6 @@ async fn send_debug_message(mess: &str, session: &mut Session, action: &Action) 
 }
 
 async fn send_ws_text(session: &mut Session, text: String) -> Result<(), actix_ws::Closed> {
-    std::println!("WS send {text}");
     session.text(text).await
 }
 
