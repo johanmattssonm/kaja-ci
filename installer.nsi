@@ -33,7 +33,7 @@ Section "Install"
     SetOutPath "$INSTDIR"
 
     ; Pull the built release exe from your target directory
-    File "C:\Users\johan\kaja-ci\src-tauri\target\release\${EXE_NAME}"
+    File ".\target\x86_64-pc-windows-msvc\release\${EXE_NAME}"
 
     ; Create the uninstaller
     WriteUninstaller "$INSTDIR\uninstall.exe"

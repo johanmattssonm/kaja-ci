@@ -33,6 +33,7 @@ fn build_frontend() {
     track_changes(Path::new("../frontend/styles.css"));
 
     let frontend_dir = Path::new("../frontend");
+
     println!(
         "cargo:warning=Building wasm frontend in {}",
         frontend_dir.display()
@@ -51,6 +52,7 @@ fn build_frontend() {
             "--no-typescript",
         ])
         .current_dir(frontend_dir)
+        .env("CARGO_TARGET_DIR", "../target/wasm-frontend")
         .status()
         .expect("Failed to run wasm-pack for frontend build");
 
@@ -86,13 +88,6 @@ fn build_frontend() {
 }
 
 fn main() {
-    //build_frontend();
-
-    // Backend is built by Cargo automatically through the path dependency:
-    // kaja-ci-backend = { path = "../backend" }
-    tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(&["pick_project_folder"])),
-    )
-    .expect("failed to run tauri-build")
+    build_frontend();
+    tauri_build::build();
 }
