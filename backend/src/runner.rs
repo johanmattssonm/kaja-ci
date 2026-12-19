@@ -961,11 +961,11 @@ fn normalize_project_folder(path: &str) -> PathBuf {
     {
         let mut normalized = path.trim().to_string();
         normalized = normalized.replace('/', "\\");
-        return PathBuf::from(normalized)
+        return PathBuf::from(normalized);
     }
 
     #[cfg(not(windows))]
-    PathBuf::from(normalized)
+    PathBuf::from(path.to_string())
 }
 
 fn folder_exists(path: &str) -> bool {
