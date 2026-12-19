@@ -6,14 +6,14 @@
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
-    "beforeBuildCommand": "npm run build",
-    "frontendDist": "../dist"
+    "beforeBuildCommand": "npm run build:wasm",
+    "frontendDist": "../splash"
   },
   "app": {
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "tauri-app",
+        "title": "kaja-ci",
         "width": 1203,
         "height": 761,
         "url": "/"

@@ -86,7 +86,7 @@ fn build_frontend() {
 }
 
 fn main() {
-    build_frontend();
+    //build_frontend();
 
     // Backend is built by Cargo automatically through the path dependency:
     // kaja-ci-backend = { path = "../backend" }

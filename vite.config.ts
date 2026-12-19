@@ -3,7 +3,12 @@ import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig(() => ({
+  root: "splash",
   clearScreen: false,
+  build: {
+    outDir: "../dist",
+    emptyOutDir: true,
+  },
   server: {
     port: 1420,
     strictPort: true,
